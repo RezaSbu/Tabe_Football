@@ -2,6 +2,8 @@ import express, { Express, Request, Response } from "express";
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";
+import { createHash } from "crypto";
+import { pipeline } from "stream/promises";
 import { spawn } from "child_process";
 import { pool } from "../db";
 import { logMessage } from "../utils/logger";
@@ -26,6 +28,9 @@ import {
 // ============================================
 
 const BACKUPS_DIR = path.join(process.cwd(), "backups");
+const UPLOADS_DIR = path.join(process.cwd(), "uploads");
+const DB_BACKUP_RE = /^backup_.*\.sql(\.gz)?$/;
+const UPLOADS_BACKUP_RE = /^uploads_.*\.tar$/;
 const BOT_RE = /bot|crawl|spider|slurp|curl|wget|python|node|headless|axios|php|java|postman|monitoring/i;
 
 function getClientIp(req: Request): string {
@@ -68,15 +73,21 @@ function preflightBackupDir(): { ok: boolean; error?: string } {
   return { ok: true };
 }
 
-function listBackups(): { file: string; size: number; createdAt: string }[] {
+function listBackups(): { file: string; size: number; createdAt: string; kind: "db" | "uploads"; hasChecksum: boolean }[] {
   ensureBackupsDir();
   try {
     const files = fs
       .readdirSync(BACKUPS_DIR)
-      .filter((f: string) => /^backup_.*\.sql(\.gz)?$/.test(f))
+      .filter((f: string) => DB_BACKUP_RE.test(f) || UPLOADS_BACKUP_RE.test(f))
       .map((f: string) => {
         const st = fs.statSync(path.join(BACKUPS_DIR, f));
-        return { file: f, size: st.size, createdAt: st.mtime.toISOString() };
+        return {
+          file: f,
+          size: st.size,
+          createdAt: st.mtime.toISOString(),
+          kind: (UPLOADS_BACKUP_RE.test(f) ? "uploads" : "db") as "db" | "uploads",
+          hasChecksum: fs.existsSync(path.join(BACKUPS_DIR, `${f}.sha256`))
+        };
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return files;
@@ -175,27 +186,263 @@ async function fallbackSqlDump(outputFile: string): Promise<{ ok: boolean; error
   }
 }
 
-function gzipFile(file: string): string {
+/**
+ * Streaming, not gzipSync: a 60MB dump through zlib.gzipSync(level 9) blocks
+ * the event loop for seconds and the whole site stops answering. Level 6 is
+ * the same ratio for a dump of mostly repeated SQL text.
+ */
+async function gzipFile(file: string): Promise<string> {
   const gz = `${file}.gz`;
   try {
-    const data = fs.readFileSync(file);
-    fs.writeFileSync(gz, zlib.gzipSync(data, { level: 9 }));
+    await pipeline(
+      fs.createReadStream(file),
+      zlib.createGzip({ level: 6 }),
+      fs.createWriteStream(gz)
+    );
     fs.unlinkSync(file);
     return gz;
   } catch {
+    try {
+      fs.unlinkSync(gz);
+    } catch {
+      // ignore
+    }
     return file;
   }
 }
 
+/** Writes <file>.sha256 in `sha256sum -c` format so the PC can verify it. */
+async function sha256File(file: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const hash = createHash("sha256");
+    const rs = fs.createReadStream(file);
+    rs.on("data", (chunk: string | Buffer) => hash.update(chunk));
+    rs.on("error", reject);
+    rs.on("end", () => {
+      try {
+        fs.writeFileSync(`${file}.sha256`, `${hash.digest("hex")}  ${path.basename(file)}\n`, "utf8");
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
 function pruneBackups(keep = 30): void {
   try {
-    const files = listBackups();
+    const files = listBackups().filter(b => b.kind === "db");
     files.slice(keep).forEach(f => {
       fs.unlinkSync(path.join(BACKUPS_DIR, f.file));
+      try {
+        fs.unlinkSync(path.join(BACKUPS_DIR, `${f.file}.sha256`));
+      } catch {
+        // sidecar may not exist for archives made before checksums existed
+      }
     });
   } catch {
     // ignore
   }
+}
+
+function pruneUploads(keep = 2): void {
+  try {
+    const files = listBackups().filter(b => b.kind === "uploads");
+    files.slice(keep).forEach(f => {
+      fs.unlinkSync(path.join(BACKUPS_DIR, f.file));
+      try {
+        fs.unlinkSync(path.join(BACKUPS_DIR, `${f.file}.sha256`));
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // ignore
+  }
+}
+
+function dirBytes(dir: string): number {
+  let total = 0;
+  const walk = (d: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else {
+        try {
+          total += fs.statSync(p).size;
+        } catch {
+          // file vanished mid-walk
+        }
+      }
+    }
+  };
+  walk(dir);
+  return total;
+}
+
+/**
+ * Uploads are ~770MB on the live VPS, so the space check has to be about the
+ * archive itself, not the generic 100MB probe used for pg_dump. A tar that
+ * runs out of disk halfway is worse than none: it looks like a backup.
+ */
+function preflightUploads(): { ok: boolean; error?: string; bytes?: number } {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    return { ok: false, error: `پوشه تصاویر پیدا نشد (${UPLOADS_DIR}).` };
+  }
+  const bytes = dirBytes(UPLOADS_DIR);
+  try {
+    const st = (fs as any).statfsSync ? (fs as any).statfsSync(BACKUPS_DIR) : null;
+    if (st && typeof st.bavail === "number" && typeof st.bsize === "number") {
+      const free = Number(st.bavail) * Number(st.bsize);
+      const need = Math.ceil(bytes * 1.1) + 64 * 1024 * 1024;
+      if (free < need) {
+        return {
+          ok: false,
+          error: `فضای دیسک برای آرشیو تصاویر کافی نیست (لازم: ${Math.round(need / 1048576)}MB، مانده: ${Math.round(free / 1048576)}MB).`
+        };
+      }
+    }
+  } catch {
+    // statfs unavailable — continue, tar will fail loudly if the disk is full
+  }
+  return { ok: true, bytes };
+}
+
+function tarUploads(outputFile: string): Promise<{ ok: boolean; error?: string }> {
+  return new Promise(resolve => {
+    // Same layout the CLI script produces: archive root is "uploads/".
+    const proc = spawn("tar", ["-cf", outputFile, "-C", path.dirname(UPLOADS_DIR), path.basename(UPLOADS_DIR)]);
+    let errOutput = "";
+    let settled = false;
+    const settle = (ok: boolean, error?: string) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok, error });
+    };
+    proc.stderr.on("data", (d: Buffer) => {
+      errOutput += String(d);
+    });
+    proc.on("error", (err: any) => settle(false, `tar اجرا نشد (باینری در دسترس نیست؟): ${err.message}`));
+    proc.on("close", code => {
+      if (code === 0) {
+        settle(true);
+      } else {
+        fs.unlink(outputFile, () => {});
+        settle(false, `tar با کد ${code} خارج شد. ${errOutput.slice(-400)}`);
+      }
+    });
+  });
+}
+
+/** Shared by the synchronous endpoint and the async "all" job. */
+async function createDbBackup(): Promise<
+  { ok: true; file: string; size: number } | { ok: false; stage: string; error: string }
+> {
+  const pre = preflightBackupDir();
+  if (!pre.ok) return { ok: false, stage: "filesystem", error: pre.error || "unknown" };
+  const ts = new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14);
+  const rawFile = path.join(BACKUPS_DIR, `backup_${ts}.sql`);
+
+  let result = await runPgDump(rawFile);
+  let stage = "pg_dump";
+  if (!result.ok) {
+    // اگر pg_dump در دسترس نبود، از دامپ جایگزین استفاده کن
+    logMessage("warn", "api", `pg_dump در دسترس نیست؛ استفاده از دامپ جایگزین. (${result.error})`);
+    result = await fallbackSqlDump(rawFile);
+    stage = "fallback";
+  }
+  if (!result.ok) return { ok: false, stage, error: result.error || "unknown" };
+
+  const finalFile = await gzipFile(rawFile);
+  await sha256File(finalFile);
+  pruneBackups();
+  return { ok: true, file: path.basename(finalFile), size: fs.statSync(finalFile).size };
+}
+
+/**
+ * A tar of the whole uploads tree takes minutes on a one-core VPS, far past
+ * nginx's 60s proxy_read_timeout. So the HTTP call only starts the work and
+ * the panel polls /api/diagnostics/backup/job for the result.
+ */
+type BackupJobState = {
+  state: "idle" | "running" | "done" | "error";
+  kind?: "uploads" | "all";
+  step?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  file?: string;
+  size?: number;
+  error?: string;
+};
+let backupJob: BackupJobState = { state: "idle" };
+
+async function runUploadsBackup(kind: "uploads" | "all"): Promise<void> {
+  try {
+    if (kind === "all") {
+      backupJob.step = "db";
+      const db = await createDbBackup();
+      if (!db.ok) {
+        backupJob = {
+          ...backupJob,
+          state: "error",
+          step: "db",
+          finishedAt: new Date().toISOString(),
+          error: `خطا در بکاپ دیتابیس [${db.stage}]: ${db.error}`
+        };
+        return;
+      }
+    }
+
+    backupJob.step = "uploads";
+    const pre = preflightUploads();
+    if (!pre.ok) {
+      backupJob = { ...backupJob, state: "error", step: "uploads", finishedAt: new Date().toISOString(), error: pre.error || "unknown" };
+      return;
+    }
+
+    const ts = new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14);
+    const out = path.join(BACKUPS_DIR, `uploads_${ts}.tar`);
+    const tmp = `${out}.partial`;
+    const r = await tarUploads(tmp);
+    if (!r.ok) {
+      backupJob = { ...backupJob, state: "error", step: "uploads", finishedAt: new Date().toISOString(), error: r.error || "unknown" };
+      return;
+    }
+    fs.renameSync(tmp, out);
+    backupJob.step = "checksum";
+    await sha256File(out);
+    pruneUploads();
+    backupJob = {
+      ...backupJob,
+      state: "done",
+      step: "done",
+      finishedAt: new Date().toISOString(),
+      file: path.basename(out),
+      size: fs.statSync(out).size
+    };
+    logMessage("info", "api", `بکاپ تصاویر با موفقیت انجام شد: ${path.basename(out)} (${Math.round(fs.statSync(out).size / 1048576)}MB)`);
+  } catch (err: any) {
+    backupJob = {
+      ...backupJob,
+      state: "error",
+      finishedAt: new Date().toISOString(),
+      error: err?.message || String(err)
+    };
+    logMessage("error", "api", "خطا در بکاپ تصاویر", err?.message || err);
+  }
+}
+
+function startBackupJob(kind: "uploads" | "all"): boolean {
+  if (backupJob.state === "running") return false;
+  backupJob = { state: "running", kind, step: kind === "all" ? "db" : "uploads", startedAt: new Date().toISOString() };
+  void runUploadsBackup(kind);
+  return true;
 }
 
 export function registerDiagnosticsRoutes(app: Express) {
@@ -254,41 +501,55 @@ export function registerDiagnosticsRoutes(app: Express) {
   // ---------- ایجاد بکاپ ----------
   app.post("/api/diagnostics/backup", requirePermission("diagnostics"), async (req: Request, res: Response) => {
     try {
-      const pre = preflightBackupDir();
-      if (!pre.ok) {
-        logMessage("error", "api", "پیش‌بررسی بکاپ ناموفق بود:", pre.error);
-        return res.status(500).json({ success: false, message: `خطا در پشتیبان‌گیری [filesystem]: ${pre.error}` });
-      }
       const user = (req as any).user;
-      const ts = new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14);
-      const rawFile = path.join(BACKUPS_DIR, `backup_${ts}.sql`);
-
       logMessage("info", "api", "آغاز پشتیبان‌گیری از دیتابیس (pg_dump)");
       auditLog({ username: user?.username || "unknown", role: user?.role, action: "backup", method: "POST", path: "/api/diagnostics/backup", ip: getClientIp(req) });
 
-      let result = await runPgDump(rawFile);
-      let stage = "pg_dump";
-      if (!result.ok) {
-        // اگر pg_dump در دسترس نبود، از دامپ جایگزین استفاده کن
-        logMessage("warn", "api", `pg_dump در دسترس نیست؛ استفاده از دامپ جایگزین. (${result.error})`);
-        result = await fallbackSqlDump(rawFile);
-        stage = "fallback";
+      const r = await createDbBackup();
+      if (!r.ok) {
+        logMessage("error", "api", "خطا در پشتیبان‌گیری", r.error);
+        return res.status(500).json({ success: false, message: `خطا در پشتیبان‌گیری [${r.stage}]: ${r.error}` });
       }
 
-      if (!result.ok) {
-        logMessage("error", "api", "خطا در پشتیبان‌گیری", result.error);
-        return res.status(500).json({ success: false, message: `خطا در پشتیبان‌گیری [${stage}]: ${result.error}` });
-      }
-
-      const finalFile = gzipFile(rawFile);
-      pruneBackups();
-      const size = fs.statSync(finalFile).size;
-      logMessage("info", "api", `پشتیبان‌گیری با موفقیت انجام شد: ${path.basename(finalFile)} (${Math.round(size / 1024)} KB)`);
-      res.json({ success: true, message: "پشتیبان‌گیری با موفقیت انجام شد.", file: path.basename(finalFile), size });
+      logMessage("info", "api", `پشتیبان‌گیری با موفقیت انجام شد: ${r.file} (${Math.round(r.size / 1024)} KB)`);
+      res.json({ success: true, message: "پشتیبان‌گیری با موفقیت انجام شد.", file: r.file, size: r.size });
     } catch (err: any) {
       logMessage("error", "api", "خطا در پشتیبان‌گیری", err?.message || err);
       res.status(500).json({ success: false, message: `خطا در پشتیبان‌گیری: ${err?.message || err}` });
     }
+  });
+
+  // ---------- بکاپ تصاویر (آرشیو uploads) ----------
+  // 770MB on the live VPS takes minutes, so this starts a job and returns 202;
+  // the panel polls /backup/job. Running it inside the request would be killed
+  // by nginx's proxy_read_timeout long before tar finishes.
+  const startJobRoute = (kind: "uploads" | "all", pathName: string) => async (req: Request, res: Response) => {
+    const user = (req as any).user;
+    const pre = preflightBackupDir();
+    if (!pre.ok) {
+      return res.status(500).json({ success: false, message: `خطا در پشتیبان‌گیری [filesystem]: ${pre.error}` });
+    }
+    if (!startBackupJob(kind)) {
+      return res.status(409).json({ success: false, message: "یک پشتیبان‌گیری در حال اجراست. تا پایان آن صبر کنید.", job: backupJob });
+    }
+    auditLog({
+      username: user?.username || "unknown",
+      role: user?.role,
+      action: kind === "all" ? "backup-all" : "backup-uploads",
+      method: "POST",
+      path: pathName,
+      ip: getClientIp(req)
+    });
+    logMessage("info", "api", kind === "all" ? "آغاز بکاپ کامل (دیتابیس + تصاویر)" : "آغاز بکاپ تصاویر");
+    res.status(202).json({ success: true, message: "پشتیبان‌گیری آغاز شد.", job: backupJob });
+  };
+
+  app.post("/api/diagnostics/backup/uploads", requirePermission("diagnostics"), startJobRoute("uploads", "/api/diagnostics/backup/uploads"));
+  app.post("/api/diagnostics/backup/all", requirePermission("diagnostics"), startJobRoute("all", "/api/diagnostics/backup/all"));
+
+  // ---------- وضعیت بکاپ جاری ----------
+  app.get("/api/diagnostics/backup/job", requirePermission("diagnostics"), (_req: Request, res: Response) => {
+    res.json({ success: true, job: backupJob });
   });
 
   // ---------- لیست بکاپ‌ها ----------
@@ -297,19 +558,35 @@ export function registerDiagnosticsRoutes(app: Express) {
   });
 
   // ---------- دانلود بکاپ ----------
-  // URL intentionally ends with backup name (no .sql.gz) to avoid nginx $block_path regex
+  // URL intentionally ends with the backup name minus its extension, so the
+  // server decides the type (backup_* -> .sql.gz, uploads_* -> .tar). Keeps the
+  // route away from nginx's $block_path regexes too.
   app.get("/api/diagnostics/backup/download/:name", requirePermission("diagnostics"), (req: Request, res: Response) => {
     const name = String(req.params.name || "").replace(/[^a-zA-Z0-9._-]/g, "");
-    const fileName = name.endsWith(".sql.gz") ? name : `${name}.sql.gz`;
-    if (!/^backup_.*\.sql\.gz$/.test(fileName)) {
+    const wantsChecksum = name.endsWith(".sha256");
+    const base = wantsChecksum ? name.slice(0, -".sha256".length) : name;
+
+    let fileName = base;
+    if (/^backup_/.test(fileName)) {
+      // The panel links the name without its extension; accept both the
+      // stripped form and the real filename (legacy dumps are plain .sql).
+      if (!/\.sql(\.gz)?$/.test(fileName)) fileName = `${fileName}.sql.gz`;
+    } else if (/^uploads_/.test(fileName) && !fileName.endsWith(".tar")) {
+      fileName = `${fileName}.tar`;
+    }
+    if (!DB_BACKUP_RE.test(fileName) && !UPLOADS_BACKUP_RE.test(fileName)) {
       return res.status(400).json({ success: false, message: "نام فایل نامعتبر است." });
     }
+    if (wantsChecksum) fileName = `${fileName}.sha256`;
+
     const fullPath = path.join(BACKUPS_DIR, fileName);
     if (!fs.existsSync(fullPath) || !fullPath.startsWith(BACKUPS_DIR)) {
       return res.status(404).json({ success: false, message: "فایل یافت نشد." });
     }
     const stat = fs.statSync(fullPath);
-    res.setHeader("Content-Type", "application/gzip");
+    const isTar = UPLOADS_BACKUP_RE.test(fileName);
+    const type = wantsChecksum ? "text/plain; charset=utf-8" : isTar ? "application/x-tar" : "application/gzip";
+    res.setHeader("Content-Type", type);
     res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
     res.setHeader("Content-Length", stat.size);
     res.setHeader("X-Accel-Buffering", "no");

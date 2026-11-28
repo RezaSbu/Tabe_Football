@@ -59,6 +59,10 @@ export default function DiagnosticsPanel() {
   const [logCategory, setLogCategory] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [autoRefresh, setAutoRefresh] = useState(true);
+  // Uploads archives take minutes on the VPS, so the server runs them as a
+  // job and the panel polls. Kept in component state so the progress banner
+  // survives re-renders and tab switches.
+  const [backupJob, setBackupJob] = useState<any>({ state: "idle" });
 
   const fetchDiag = async () => {
     setLoading(true);
@@ -121,6 +125,38 @@ export default function DiagnosticsPanel() {
     }
   };
 
+  const runBackupJob = async (kind: "uploads" | "all") => {
+    if (busy || backupJob?.state === "running") return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/diagnostics/backup/${kind}`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.message || "خطا در شروع پشتیبان‌گیری");
+        return;
+      }
+      setBackupJob(data.job || { state: "running", kind });
+      // The tar runs server-side; poll until it settles. 2s × 900 ≈ 30 min,
+      // far longer than a 770MB archive takes on one core.
+      for (let i = 0; i < 900; i++) {
+        await new Promise(r => setTimeout(r, 2000));
+        const jr = await fetch("/api/diagnostics/backup/job");
+        if (!jr.ok) continue;
+        const jd = await jr.json();
+        const job = jd.job || {};
+        setBackupJob(job);
+        if (job.state !== "running") {
+          if (job.state === "done") await fetchDiag();
+          break;
+        }
+      }
+    } catch (e) {
+      alert("خطا در پشتیبان‌گیری");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const runVacuum = async () => {
     if (busy) return;
     setBusy(true);
@@ -143,6 +179,14 @@ export default function DiagnosticsPanel() {
   useEffect(() => {
     fetchDiag();
     fetchLogs();
+    // A tar can outlive the browser tab; if the admin reloads mid-backup the
+    // banner must come back and the buttons must stay disabled.
+    fetch("/api/diagnostics/backup/job")
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (d?.job) setBackupJob(d.job);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -250,7 +294,17 @@ export default function DiagnosticsPanel() {
       {/* Content */}
       <div>
         {tab === "overview" && <OverviewSection diag={diag} loading={loading} onRefresh={fetchDiag} />}
-        {tab === "db" && <DatabaseSection diag={diag} onBackup={runBackup} onVacuum={runVacuum} busy={busy} />}
+        {tab === "db" && (
+          <DatabaseSection
+            diag={diag}
+            onBackup={runBackup}
+            onBackupUploads={() => runBackupJob("uploads")}
+            onBackupAll={() => runBackupJob("all")}
+            onVacuum={runVacuum}
+            busy={busy}
+            backupJob={backupJob}
+          />
+        )}
         {tab === "vps" && <VpsSection diag={diag} />}
         {tab === "http" && <HttpSection diag={diag} />}
         {tab === "media" && <MediaSection diag={diag} />}

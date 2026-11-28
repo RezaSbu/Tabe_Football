@@ -1,16 +1,22 @@
 import React, { useState } from "react";
-import { Database, GitCommitHorizontal, Activity, HardDriveDownload, Download, Trash2, Sparkles } from "lucide-react";
+import { Database, GitCommitHorizontal, Activity, HardDriveDownload, Download, Sparkles, Images, Package } from "lucide-react";
 import { Card, Stat, ProgressBar, formatBytes, EmptyState, formatDateTime } from "./ui";
 import { formatStatNumber } from "../../utils";
 
-export default function DatabaseSection({ diag, onBackup, onVacuum, busy }: {
+export default function DatabaseSection({ diag, onBackup, onBackupUploads, onBackupAll, onVacuum, busy, backupJob }: {
   diag: any;
   onBackup: () => void;
+  onBackupUploads: () => void;
+  onBackupAll: () => void;
   onVacuum: () => void;
   busy: boolean;
+  backupJob: any;
 }) {
   const pg = diag?.postgres || {};
   const backups = diag?.backups || [];
+  const jobRunning = backupJob?.state === "running";
+  const dbCount = backups.filter((b: any) => b.kind !== "uploads").length;
+  const uploadsCount = backups.filter((b: any) => b.kind === "uploads").length;
 
   const [viewingBackups, setViewingBackups] = useState(false);
   const longRunning = pg.longRunning || [];
@@ -31,8 +37,24 @@ export default function DatabaseSection({ diag, onBackup, onVacuum, busy }: {
           <span>پشتیبان‌گیری یک‌کلیک (pg_dump)</span>
         </button>
         <button
+          onClick={onBackupUploads}
+          disabled={busy || jobRunning}
+          className="flex items-center gap-1.5 px-3.5 py-2 bg-cyan-500 hover:bg-cyan-600 active:scale-95 text-xs text-black font-extrabold rounded-xl transition disabled:opacity-50 cursor-pointer"
+        >
+          <Images className="h-4 w-4" />
+          <span>بکاپ تصاویر (uploads)</span>
+        </button>
+        <button
+          onClick={onBackupAll}
+          disabled={busy || jobRunning}
+          className="flex items-center gap-1.5 px-3.5 py-2 bg-violet-500 hover:bg-violet-600 active:scale-95 text-xs text-black font-extrabold rounded-xl transition disabled:opacity-50 cursor-pointer"
+        >
+          <Package className="h-4 w-4" />
+          <span>بکاپ کامل (دیتابیس + تصاویر)</span>
+        </button>
+        <button
           onClick={onVacuum}
-          disabled={busy}
+          disabled={busy || jobRunning}
           className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold rounded-xl border border-white/5 transition disabled:opacity-50 cursor-pointer"
         >
           <Sparkles className="h-4 w-4 text-amber-400" />
@@ -47,11 +69,35 @@ export default function DatabaseSection({ diag, onBackup, onVacuum, busy }: {
         </button>
       </div>
 
+      {jobRunning && (
+        <div className="flex items-center gap-2 p-3 rounded-xl bg-cyan-950/30 border border-cyan-900/40 text-[11px] text-cyan-300">
+          <Activity className="h-4 w-4 animate-pulse" />
+          <span>
+            در حال ساخت {backupJob.kind === "all" ? "بکاپ کامل" : "بکاپ تصاویر"} — مرحله:{" "}
+            {backupJob.step === "db" ? "دیتابیس" : backupJob.step === "uploads" ? "آرشیو تصاویر" : backupJob.step || "…"}
+          </span>
+        </div>
+      )}
+      {!jobRunning && backupJob?.state === "error" && (
+        <div className="p-3 rounded-xl bg-red-950/30 border border-red-900/40 text-[11px] text-red-300">
+          بکاپ ناموفق بود: {backupJob.error || "خطای نامشخص"}
+        </div>
+      )}
+      {!jobRunning && backupJob?.state === "done" && backupJob.file && (
+        <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-900/40 text-[11px] text-emerald-300">
+          بکاپ تمام شد: <span className="font-mono" dir="ltr">{backupJob.file}</span>{" "}
+          <span className="text-emerald-500/80">({formatBytes(backupJob.size || 0)})</span>
+        </div>
+      )}
+
       {viewingBackups && (
         <div className="p-4 rounded-2xl bg-[#18181c]/90 border border-white/5 space-y-2">
           <h3 className="font-bold text-sm text-slate-200 border-b border-white/5 pb-2 flex items-center gap-2">
             <HardDriveDownload className="h-4 w-4 text-emerald-400" />
             <span>فایل‌های پشتیبان ({formatStatNumber(backups.length)})</span>
+            <span className="text-[9px] font-normal text-slate-500">
+              دیتابیس: {formatStatNumber(dbCount)} · تصاویر: {formatStatNumber(uploadsCount)}
+            </span>
           </h3>
           {backups.length === 0 ? (
             <EmptyState message="هنوز بکاپی ساخته نشده است." />
@@ -60,23 +106,37 @@ export default function DatabaseSection({ diag, onBackup, onVacuum, busy }: {
               {backups.map((b: any) => (
                 <div key={b.file} className="flex items-center justify-between p-2.5 rounded-xl bg-black/20 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
-                    <Trash2 className="h-3.5 w-3.5 text-slate-500 flex-shrink-0" />
+                    {b.kind === "uploads"
+                      ? <Images className="h-3.5 w-3.5 text-cyan-400 flex-shrink-0" />
+                      : <Database className="h-3.5 w-3.5 text-emerald-400 flex-shrink-0" />}
                     <span className="font-mono text-[11px] text-slate-300 truncate" dir="ltr">{b.file}</span>
                     <span className="text-[9px] text-slate-500">{formatBytes(b.size)}</span>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <span className="text-[9px] text-slate-500">{formatDateTime(b.createdAt)}</span>
                     <a
-                      href={`/api/diagnostics/backup/download/${encodeURIComponent(b.file.replace(/\.sql\.gz$/, ""))}`}
+                      href={`/api/diagnostics/backup/download/${encodeURIComponent(String(b.file).replace(/\.(sql\.gz|tar)$/, ""))}`}
                       className="flex items-center gap-1 px-2 py-1 bg-cyan-950/30 text-cyan-400 border border-cyan-900/40 rounded-lg hover:bg-cyan-950/60 text-[10px] font-bold transition"
                     >
                       <Download className="h-3 w-3" />
                       <span>دانلود</span>
                     </a>
+                    {b.hasChecksum && (
+                      <a
+                        href={`/api/diagnostics/backup/download/${encodeURIComponent(String(b.file))}.sha256`}
+                        title="SHA-256 checksum (sha256sum -c)"
+                        className="px-2 py-1 bg-slate-800/60 text-slate-400 border border-white/5 rounded-lg hover:bg-slate-800 text-[10px] font-mono transition"
+                        dir="ltr"
+                      >
+                        sha256
+                      </a>
+                    )}
                   </div>
                 </div>
               ))}
-              <div className="text-[9px] text-slate-500">فقط 30 بکاپ اخیر نگهداری می‌شود.</div>
+              <div className="text-[9px] text-slate-500">
+                نگهداری: ۳۰ نسخه دیتابیس و ۲ نسخه تصاویر. آرشیو تصاویر حجیم است؛ دانلود آن با <span className="font-mono" dir="ltr">scp</span> مطمئن‌تر است.
+              </div>
             </div>
           )}
         </div>
