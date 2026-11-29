@@ -31,6 +31,8 @@ check_encoding.mjs
 
 # Backups
 backups/
+# restore.sh keeps the previous tree next to the live one
+uploads.pre-restore-*/
 
 logo.png
 pg_log.txt
