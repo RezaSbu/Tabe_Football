@@ -180,11 +180,23 @@ export default function DiagnosticsPanel() {
     fetchDiag();
     fetchLogs();
     // A tar can outlive the browser tab; if the admin reloads mid-backup the
-    // banner must come back and the buttons must stay disabled.
+    // banner must come back and the buttons must stay disabled. A job that
+    // finished long ago is history, not news - showing "backup finished" on
+    // every visit would just be noise.
     fetch("/api/diagnostics/backup/job")
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
-        if (d?.job) setBackupJob(d.job);
+        const job = d?.job;
+        if (!job) return;
+        if (job.state === "running") {
+          setBackupJob(job);
+        } else if (job.state === "error") {
+          const age = job.finishedAt ? Date.now() - Date.parse(job.finishedAt) : Infinity;
+          if (age < 24 * 60 * 60 * 1000) setBackupJob(job);
+        } else if (job.state === "done") {
+          const age = job.finishedAt ? Date.now() - Date.parse(job.finishedAt) : Infinity;
+          if (age < 60 * 1000) setBackupJob(job);
+        }
       })
       .catch(() => {});
   }, []);
