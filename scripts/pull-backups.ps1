@@ -1,0 +1,187 @@
+# ============================================
+# Tabe Football - pull backups from the VPS to this PC
+#
+#   powershell -File scripts/pull-backups.ps1
+#   powershell -File scripts/pull-backups.ps1 -SshHost root@tabefotbal.ir -Dest D:\tabe-backups
+#
+# Copies the newest database dumps and the newest uploads archive, verifies
+# each SHA-256 sidecar, and prunes the local copies. The VPS keeps producing
+# backups on its own cron; this script only mirrors them to the PC so the only
+# copy is not the one on the machine that could die.
+#
+# Params:
+#   -SshHost      user@host used by ssh/scp         (default root@tabefotbal.ir)
+#   -RemoteDir    backups directory on the server   (default /opt/tabe-football/backups)
+#   -Dest         destination directory on this PC  (default D:\tabe-backups)
+#   -KeepDb       database dumps to keep locally    (default 7)
+#   -KeepUploads  uploads archives to keep locally  (default 2)
+#   -SshKey       private key file, if not the default one
+#   -Unattended   no prompts: BatchMode + accept-new host key (Task Scheduler)
+#   -SourceDir    copy from a local directory instead of ssh/scp (testing)
+# ============================================
+[CmdletBinding()]
+param(
+  [string]$SshHost = "root@tabefotbal.ir",
+  [string]$RemoteDir = "/opt/tabe-football/backups",
+  [string]$Dest = "D:\tabe-backups",
+  [int]$KeepDb = 7,
+  [int]$KeepUploads = 2,
+  [string]$SshKey = "",
+  [switch]$Unattended,
+  [string]$SourceDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+function Say($msg) { Write-Host "[pull] $msg" }
+function Warn($msg) { Write-Host "[pull] WARN: $msg" -ForegroundColor Yellow }
+function Fail($msg) { Write-Host "[pull] ERROR: $msg" -ForegroundColor Red; exit 1 }
+
+function Size-Mb($bytes) { return [math]::Round($bytes / 1MB, 1) }
+
+$sshArgs = @("-o", "ConnectTimeout=15")
+if ($Unattended) {
+  $sshArgs += @("-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
+}
+if ($SshKey) {
+  $sshArgs += @("-i", $SshKey)
+}
+
+function Invoke-Remote($command) {
+  $out = & ssh @sshArgs $SshHost $command 2>&1
+  if ($LASTEXITCODE -ne 0) { Fail "ssh failed ($LASTEXITCODE): $($out -join ' ')" }
+  return @($out)
+}
+
+if (-not $SourceDir) {
+  foreach ($exe in @("ssh", "scp")) {
+    if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {
+      Fail "$exe not found. Install the Windows OpenSSH client (Settings > Apps > Optional features > OpenSSH Client)."
+    }
+  }
+}
+
+New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+
+# ---------- 1) list remote candidates ----------
+if ($SourceDir) {
+  if (-not (Test-Path $SourceDir)) { Fail "source dir not found: $SourceDir" }
+  $remote = Get-ChildItem -Path $SourceDir -File |
+    Where-Object { $_.Name -match '^backup_.*\.sql(\.gz)?$' -or $_.Name -match '^uploads_.*\.tar$' } |
+    ForEach-Object { $_.Name }
+} else {
+  $remote = Invoke-Remote "ls -1t '$RemoteDir'/backup_*.sql.gz '$RemoteDir'/uploads_*.tar 2>/dev/null"
+  $remote = @($remote | ForEach-Object { ($_ -split '/')[-1].Trim() } | Where-Object { $_ })
+}
+
+$dbFiles = @($remote | Where-Object { $_ -match '^backup_.*\.sql(\.gz)?$' })
+$upFiles = @($remote | Where-Object { $_ -match '^uploads_.*\.tar$' })
+Say "remote: $($dbFiles.Count) database dump(s), $($upFiles.Count) uploads archive(s)"
+
+if ($dbFiles.Count -eq 0 -and $upFiles.Count -eq 0) {
+  $where = if ($SourceDir) { $SourceDir } else { $RemoteDir }
+  Fail "no backups found in $where - has the cron run yet?"
+}
+
+# ---------- 2) fetch one file and verify its checksum ----------
+function Get-BackupFile($name) {
+  $target = Join-Path $Dest $name
+  $sidecar = "$target.sha256"
+
+  if (Test-Path $target) {
+    if (Test-Path $sidecar) {
+      $expected = ((Get-Content $sidecar -Raw) -split '\s+')[0]
+      $actual = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLower()
+      if ($expected -and $actual -eq $expected.ToLower()) {
+        $size = Size-Mb (Get-Item $target).Length
+        Say "already here: $name (${size}MB, hash ok)"
+        return $true
+      }
+      Warn "local copy of $name does not match its checksum - downloading again"
+    } else {
+      # Backups are named by timestamp, so a sidecar can be rebuilt from the
+      # file itself; then the next run can verify it like any other.
+      $hash = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLower()
+      Set-Content -Path $sidecar -Value "$hash  $name" -Encoding ASCII
+      Say "already here: $name (wrote missing sha256 sidecar)"
+      return $true
+    }
+  }
+
+  $part = "$target.part"
+  if (Test-Path $part) { Remove-Item $part -Force }
+
+  if ($SourceDir) {
+    Copy-Item -Path (Join-Path $SourceDir $name) -Destination $part -Force
+    $remoteSidecar = Join-Path $SourceDir "$name.sha256"
+    if (Test-Path $remoteSidecar) { Copy-Item $remoteSidecar "$part.sha256" -Force }
+  } else {
+    Say "downloading $name ..."
+    & scp @sshArgs "$($SshHost):$RemoteDir/$name" $part
+    if ($LASTEXITCODE -ne 0) { Remove-Item $part -Force -ErrorAction SilentlyContinue; Fail "scp failed for $name" }
+    & scp @sshArgs "$($SshHost):$RemoteDir/$name.sha256" "$part.sha256" 2>$null
+    if ($LASTEXITCODE -ne 0) { Remove-Item "$part.sha256" -Force -ErrorAction SilentlyContinue }
+  }
+
+  if (-not (Test-Path $part)) { Fail "download produced no file for $name" }
+  if ((Get-Item $part).Length -le 0) { Remove-Item $part -Force; Fail "$name downloaded as 0 bytes" }
+
+  $actualHash = (Get-FileHash -Path $part -Algorithm SHA256).Hash.ToLower()
+  $expectedHash = ""
+  if (Test-Path "$part.sha256") {
+    $expectedHash = (((Get-Content "$part.sha256" -Raw) -split '\s+')[0]).ToLower()
+  }
+
+  if ($expectedHash) {
+    if ($actualHash -ne $expectedHash) {
+      Remove-Item $part -Force
+      Remove-Item "$part.sha256" -Force -ErrorAction SilentlyContinue
+      Fail "checksum mismatch for $name (expected $expectedHash, got $actualHash) - nothing kept"
+    }
+    Say "checksum ok: $name"
+  } else {
+    Warn "$name has no server-side .sha256 - writing one from the downloaded copy"
+    Set-Content -Path "$part.sha256" -Value "$actualHash  $name" -Encoding ASCII
+  }
+
+  Move-Item -Path $part -Destination $target -Force
+  Move-Item -Path "$part.sha256" -Destination $sidecar -Force
+  $size = Size-Mb (Get-Item $target).Length
+  Say "saved: $name (${size}MB)"
+  return $true
+}
+
+# ---------- 3) prune local copies (after the download, never before) ----------
+# Sorted by name, not mtime: backup_<YYYYMMDD_HHMMSS> sorts chronologically,
+# while mtime is just "when this PC happened to download it".
+function Remove-Old($regex, $keep) {
+  $files = Get-ChildItem -Path $Dest -File |
+    Where-Object { $_.Name -match $regex } |
+    Sort-Object Name -Descending
+  if ($files.Count -le $keep) { return }
+  foreach ($f in ($files | Select-Object -Skip $keep)) {
+    Remove-Item $f.FullName -Force
+    Remove-Item "$($f.FullName).sha256" -Force -ErrorAction SilentlyContinue
+    Say "pruned local $($f.Name)"
+  }
+}
+
+# ---------- 4) newest N of each kind ----------
+$dbWanted = @($dbFiles | Sort-Object -Descending | Select-Object -First $KeepDb)
+$upWanted = @($upFiles | Sort-Object -Descending | Select-Object -First $KeepUploads)
+
+foreach ($f in $dbWanted) { Get-BackupFile $f | Out-Null }
+foreach ($f in $upWanted) { Get-BackupFile $f | Out-Null }
+
+Remove-Old '^backup_.*\.sql(\.gz)?$' $KeepDb
+Remove-Old '^uploads_.*\.tar$' $KeepUploads
+
+Say "done. files in ${Dest}:"
+Get-ChildItem -Path $Dest -File |
+  Where-Object { $_.Name -notmatch '\.sha256$' } |
+  Sort-Object LastWriteTime -Descending |
+  Select-Object -First 10 |
+  ForEach-Object {
+    $size = Size-Mb $_.Length
+    Say ("  {0}  {1,8}MB  {2}" -f $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm"), $size, $_.Name)
+  }
