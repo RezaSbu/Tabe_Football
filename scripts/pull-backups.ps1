@@ -43,6 +43,11 @@ function Sidecar-Hash($path) {
   if (-not (Test-Path $path)) { return "" }
   return (((Get-Content $path -Raw) -split '\s+')[0]).ToLower()
 }
+# sha256sum -c on Linux fails on a CRLF line ("file.gz\r: No such file"), so
+# sidecars are written with an explicit LF and no BOM.
+function Write-Sidecar($path, $hash, $name) {
+  [IO.File]::WriteAllText($path, "$hash  $name`n", [Text.Encoding]::ASCII)
+}
 
 $sshArgs = @("-o", "ConnectTimeout=15")
 if ($Unattended) {
@@ -116,7 +121,7 @@ foreach ($name in ($dbWanted + $upWanted)) {
   } else {
     # Backups are named by timestamp, so a sidecar can be rebuilt from the
     # file itself; then the next run can verify it like any other.
-    Set-Content -Path $sidecar -Value "$(Hash-Of $target)  $name" -Encoding ASCII
+    Write-Sidecar $sidecar (Hash-Of $target) $name
     Say "already here: $name (wrote missing sha256 sidecar)"
   }
 }
@@ -173,7 +178,7 @@ if ($toFetch.Count -gt 0) {
       Say "checksum ok: $name"
     } else {
       Warn "$name has no server-side .sha256 - writing one from the downloaded copy"
-      Set-Content -Path (Join-Path $stage "$name.sha256") -Value "$actual  $name" -Encoding ASCII
+      Write-Sidecar (Join-Path $stage "$name.sha256") $actual $name
     }
 
     Move-Item -Path $staged -Destination (Join-Path $Dest $name) -Force
