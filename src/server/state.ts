@@ -36,8 +36,18 @@ export function bumpDataRevision(): number {
   return dataRevision;
 }
 
+const BOOT_ID = Math.random().toString(36).slice(2, 10);
+
 export function buildBulkEtag(revision: number): string {
-  return `W/"rev-${revision}"`;
+  // A process can restart without the revision moving (it starts at 0 and is
+  // bumped by boot work), so `rev-N` alone can collide with the previous
+  // process. That collision is not harmless: nginx revalidates with
+  // proxy_cache_revalidate and the app answers 304, so the edge keeps serving
+  // the body from BEFORE the deploy until the next revision bump — this was
+  // observed locally as a stale payload surviving a rebuild. The per-boot id
+  // makes every restart a new validator; returning visitors then get one full
+  // body and the current data.
+  return `W/"rev-${revision}-${BOOT_ID}"`;
 }
 
 // Pure If-None-Match decision for the /api/data 304 path (unit-tested).
@@ -78,6 +88,33 @@ export function buildLitePayload(db: any): any {
   }
   const news = Array.isArray(src.news) ? src.news : [];
   lite.news = sortNewsNewestFirst(news).slice(0, LITE_NEWS_LIMIT);
+  // Two fields are only ever read on a detail surface that already fetches
+  // the entity itself, yet they were 55% of the public body (measured
+  // 2026-11-27: ratingsHistory 1.95MB of 6.09MB raw, lineups+events 1.6MB):
+  //  - player.ratingsHistory: PlayerDetailPage reads it from
+  //    /api/detail/player/:id; the only other reader is the two-player
+  //    comparison dialog, which now fetches those two players on open.
+  //  - match.lineups / match.events: MatchDetailPage reads them from
+  //    /api/detail/match/:id; the home pitch widget fetches the one match it
+  //    shows. `hasLineups` keeps its "this match has a XI" indicator working.
+  lite.players = Array.isArray(src.players)
+    ? src.players.map((p: any) => {
+        if (!p || typeof p !== "object" || !("ratingsHistory" in p)) return p;
+        const { ratingsHistory, ...rest } = p;
+        return rest;
+      })
+    : src.players;
+  lite.matches = Array.isArray(src.matches)
+    ? src.matches.map((m: any) => {
+        if (!m || typeof m !== "object") return m;
+        const { lineups, events, ...rest } = m;
+        return {
+          ...rest,
+          hasLineups:
+            (lineups?.home?.length || 0) + (lineups?.away?.length || 0) > 0,
+        };
+      })
+    : src.matches;
   return lite;
 }
 

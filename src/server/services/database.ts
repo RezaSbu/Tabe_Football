@@ -1,4 +1,5 @@
-import { db as pgDb } from "../db";
+import { createHash } from "crypto";
+import { db as pgDb, dbQuery } from "../db";
 import { loadDB, setDb, getInitialDatabase, bumpDataRevision } from "../state";
 import { logMessage } from "../utils/logger";
 import { dbLock } from "../utils/concurrency";
@@ -57,11 +58,15 @@ function isDirty(dirty: Set<DirtyTable | "all">, table: DirtyTable): boolean {
 // that touches none of them cannot change a single derived number, so the
 // recompute (plus the 9-table rewrite it forces) is pure waste — and it used to
 // run on every news/media/ads save, i.e. on the most frequent admin writes.
+//
+// "matches" is intentionally NOT in this list. A whole row can be rewritten
+// (live score, scorers, lineups) without changing anything derived, because
+// recalc only reads matches that are finished and not auto-finished. Routes
+// report the distinction through markMatchChanged() below.
 const RECALC_INPUT_TABLES: ReadonlySet<DirtyTable> = new Set<DirtyTable>([
   "teams",
   "players",
   "coaches",
-  "matches",
   "standings",
   "stats",
   "playerSeasonStats",
@@ -82,17 +87,37 @@ function dirtyNeedsRecalc(dirty: Set<DirtyTable | "all">): boolean {
   return false;
 }
 
-// Recalc is only needed when finished-match data changed. Structural writes
-// (future games, news, media, ads...) skip the ~46s full recompute.
-// skipRecalc=true is a caller assertion; the helper double-checks nothing
-// finished was touched when the flag is absent.
+// Recalc reads exactly one slice of the fixture list:
+//     status === "finished" && !isAutoFinished        (stats.ts:900)
+// Every other match — scheduled, live, abandoned — is invisible to it, so
+// editing one cannot move a single derived number. The previous test also
+// compared score/date/teams for matches that were not counted, which is why
+// every live score edit paid for a full recompute: measured on the VPS
+// (2026-11-25) at 19.4s of blocked event loop, 200-300 times a day.
+//
+// The whole question is therefore "did this match move in or out of the
+// counted set?". A write to a match that is counted before OR after still
+// recomputes, so everything recalc can actually read stays covered; the
+// remaining risk is only in the conservative direction.
 export function matchTouchesFinishedStats(before: any, after: any): boolean {
-  const b = before || {};
-  const a = after || {};
-  if (b.status === "finished" || a.status === "finished") return true;
-  if ((b.archived_stats || a.archived_stats) && (b.status === "finished" || a.status === "finished")) return true;
-  const keys = ["scoreHome", "scoreAway", "scorersList", "events", "lineups", "league", "teamHomeId", "teamAwayId", "teamHome", "teamAway", "date", "isAutoFinished"];
-  return keys.some((k) => JSON.stringify(b[k]) !== JSON.stringify(a[k]));
+  const counted = (m: any): boolean => !!m && m.status === "finished" && !m.isAutoFinished;
+  return counted(before) || counted(after);
+}
+
+// Set when a match write can change derived tables; consumed by the next full
+// save. Not consumed by skipRecalc saves on purpose: those must not swallow a
+// pending invalidation.
+let matchRecalcRequested = false;
+
+/**
+ * Marks a match row for persistence and, only when it can change derived
+ * stats, schedules a recompute. Single entry point so no route has to
+ * re-derive the rule — the two halves used to drift apart (PUT /api/matches
+ * recomputed on every edit while its sibling route did not).
+ */
+export function markMatchChanged(before: any, after: any): void {
+  markTablesDirty("matches");
+  if (matchTouchesFinishedStats(before, after)) matchRecalcRequested = true;
 }
 
 // Season rows use id='season-<name>' (e.g. id='season-1405' for name='1405').
@@ -1762,18 +1787,119 @@ export async function fetchAndPopulateMemoryDB(): Promise<void> {
   }
 }
 
-export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<DirtyTable | "all"> }): Promise<void> {
-  if (!memoryBootstrapped) {
-    const msg = "saveDB refused: memory was never bootstrapped from PostgreSQL (fetch failed).";
-    logMessage("error", "database", msg);
-    throw new Error(msg);
+// ---------- incremental persistence ----------
+// Every full-table save used to restate the whole table plus a
+// `DELETE ... NOT IN (every id)`. Measured on the local stack: one CMS news
+// create + edit + delete = 15,316 row updates, and a single player edit rewrote
+// 1,620 players + 71 coaches + 338 matches + 62 teams. Only rows whose
+// serialized form actually changed need writing, so remember a fingerprint of
+// what the database already holds for each id.
+//
+// An empty map means "unknown" (fresh process): the next save writes every row
+// once and fills it, which is exactly the old behaviour and therefore safe.
+type DiffedTable =
+  | "news" | "teams" | "players" | "coaches" | "matches" | "transfers"
+  | "legionnaires" | "images" | "ads" | "media_files" | "submissions";
+
+const persistedRowHashes = new Map<DiffedTable, Map<string, string>>();
+
+function rowFingerprint(row: any): string {
+  // The id is the map key, not content: normalise it so a numeric id in memory
+  // and the text id stored in PostgreSQL do not look like an edit.
+  return createHash("sha1").update(JSON.stringify({ ...row, id: String(row.id) })).digest("hex");
+}
+
+// Pure diff (unit-tested): what must be written and what must be deleted,
+// given the fingerprints of the last successful write.
+export function diffRows(
+  formatted: any[],
+  previous: Map<string, string>
+): { changed: any[]; removed: string[]; next: Map<string, string> } {
+  const currentIds = new Set(formatted.map((r) => String(r.id)));
+  const next = new Map<string, string>();
+  const changed: any[] = [];
+  for (const row of formatted) {
+    const id = String(row.id);
+    const fp = rowFingerprint(row);
+    next.set(id, fp);
+    if (previous.get(id) !== fp) changed.push(row);
   }
+  const removed = [...previous.keys()].filter((id) => !currentIds.has(id));
+  return { changed, removed, next };
+}
+
+async function persistRowDiffs(table: DiffedTable, formatted: any[]): Promise<void> {
+  const previous = persistedRowHashes.get(table) ?? new Map<string, string>();
+  const { changed, removed, next } = diffRows(formatted, previous);
+
+  if (changed.length > 0) {
+    const res: any = await pgDb.from(table).upsert(changed);
+    if (res && res.error) throw new Error(res.error.message || String(res.error));
+  }
+  if (removed.length > 0) {
+    // Table name is a compile-time union, never request input.
+    await dbQuery(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [removed]);
+  }
+  // Only after both statements succeeded: a failure must leave the old
+  // fingerprints in place so the next save retries the same rows.
+  persistedRowHashes.set(table, next);
+}
+
+// Derived season aggregates are recomputed as a complete set, so a per-row
+// diff cannot spot removed buckets on a fresh process. A whole-set hash is the
+// safe equivalent: identical bytes mean no write at all, anything else keeps
+// the full delete + insert (which also drops stale rows).
+const persistedSetHashes = new Map<string, string>();
+
+async function replaceDerivedTable(table: string, rows: any[], warnLabel: string): Promise<void> {
+  const hash = createHash("sha1").update(JSON.stringify(rows)).digest("hex");
+  if (persistedSetHashes.get(table) === hash) return;
+  const del = await pgDb.from(table).delete();
+  if (del.error) {
+    logMessage("warn", "database", warnLabel, del.error);
+    return;
+  }
+  if (rows.length > 0) {
+    const res = await pgDb.from(table).upsert(rows);
+    if (res.error) {
+      logMessage("warn", "database", warnLabel, res.error);
+      return;
+    }
+  }
+  persistedSetHashes.set(table, hash);
+}
+
+// An emptied collection means "delete everything"; dropping the fingerprints
+// keeps the next non-empty save from skipping rows it thinks are still stored.
+async function clearDiffedTable(table: DiffedTable): Promise<void> {
+  persistedRowHashes.delete(table);
+  const res: any = await pgDb.from(table).delete().neq("id", "");
+  if (res && res.error) throw new Error(res.error.message || String(res.error));
+}
+
+export interface SaveOptions {
+  skipRecalc?: boolean;
+  tables?: Array<DirtyTable | "all">;
+}
+
+// One save at a time (dbLock) used to mean one save per caller: during a long
+// recalc every waiting request queued its own full save behind it. Callers that
+// arrive while a save is running now share a single trailing save instead. The
+// dirty marks are global, so that trailing save covers every waiter at once,
+// and a caller only resolves after a save that read its marks has finished.
+function runSave(options?: SaveOptions): Promise<void> {
   return dbLock.acquire(async () => {
   const data = loadDB();
   try {
     const dirty = consumeDirty();
     if (options && options.tables) {
       for (const t of options.tables) dirty.add(t);
+    }
+    // A forced "all" save is the repair path (diagnostics ?refresh=true): it
+    // must restate every row, so drop the diff baselines first.
+    if (dirty.has("all")) {
+      persistedRowHashes.clear();
+      persistedSetHashes.clear();
     }
     const need = (t: DirtyTable) => !fetchFailedTables.has(t) && isDirty(dirty, t);
     const allStagedMatches: any[] = [];
@@ -1808,9 +1934,14 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
     // paths must not rewrite them (memory rows would just be restated).
     let recalcRan = false;
     if (options && options.skipRecalc) {
+      // Do NOT consume matchRecalcRequested here: a skipRecalc save (e.g. the
+      // 60s view flush) must not swallow a pending derived-table invalidation.
+      // The next full save picks it up.
       logMessage("info", "database", "saveDB بدون بازمحاسبه آمار (تغییر غیر finished).");
-    } else if (transitionsChanged || dirtyNeedsRecalc(dirty)) {
+    } else if (transitionsChanged || matchRecalcRequested || dirtyNeedsRecalc(dirty)) {
       recalculateAndSyncDatabase();
+      // Cleared only after a successful recompute, so a throw retries next save.
+      matchRecalcRequested = false;
       recalcRan = true;
       // Recalc rewrites these collections in memory: they must persist even
       // when the caller only marked its own table. (No "all" fallback.)
@@ -1840,12 +1971,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         view_count: n.viewCount || 0,
         created_at: n.createdAt
       }));
-      promises.push(pgDb.from('news').upsert(formattedNews));
-      
-      const newsIds = data.news.map((x: any) => x.id);
-      promises.push(pgDb.from('news').delete().not('id', 'in', `(${newsIds.join(',')})`));
+      promises.push(persistRowDiffs("news", formattedNews));
     } else if (need("news") && data.news) {
-      promises.push(pgDb.from('news').delete().neq('id', ''));
+      promises.push(clearDiffedTable("news"));
     }
 
     const teamIdSet = new Set<string>((data.teams || []).map((t: any) => t.id));
@@ -1882,13 +2010,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         };
       });
 
-      const teamResults = pgDb.from('teams').upsert(formattedTeams);
-      promises.push(teamResults);
-
-      const teamIds = data.teams.map((x: any) => x.id);
-      promises.push(pgDb.from('teams').delete().not('id', 'in', `(${teamIds.join(',')})`));
+      promises.push(persistRowDiffs("teams", formattedTeams));
     } else if (need("teams") && data.teams) {
-      promises.push(pgDb.from('teams').delete().neq('id', ''));
+      promises.push(clearDiffedTable("teams"));
     }
 
     if (need("players") && data.players && data.players.length > 0) {
@@ -1927,12 +2051,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         height: p.height || null,
         is_retired: p.isRetired === true
       }));
-      promises.push(pgDb.from('players').upsert(formattedPlayers));
-
-      const playerIds = data.players.map((x: any) => x.id);
-      promises.push(pgDb.from('players').delete().not('id', 'in', `(${playerIds.join(',')})`));
+      promises.push(persistRowDiffs("players", formattedPlayers));
     } else if (need("players") && data.players) {
-      promises.push(pgDb.from('players').delete().neq('id', ''));
+      promises.push(clearDiffedTable("players"));
     }
 
     if (need("coaches") && data.coaches && data.coaches.length > 0) {
@@ -1961,12 +2082,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         is_retired: c.isRetired === true,
         recent_form: c.recentForm || []
       }));
-      promises.push(pgDb.from('coaches').upsert(formattedCoaches));
-
-      const coachIds = data.coaches.map((x: any) => x.id);
-      promises.push(pgDb.from('coaches').delete().not('id', 'in', `(${coachIds.join(',')})`));
+      promises.push(persistRowDiffs("coaches", formattedCoaches));
     } else if (need("coaches") && data.coaches) {
-      promises.push(pgDb.from('coaches').delete().neq('id', ''));
+      promises.push(clearDiffedTable("coaches"));
     }
 
     if (need("matches") && data.matches && data.matches.length > 0) {
@@ -2035,12 +2153,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
           })()
         };
       });
-      promises.push(pgDb.from('matches').upsert(formattedMatches));
-
-      const matchIds = data.matches.map((x: any) => x.id);
-      promises.push(pgDb.from('matches').delete().not('id', 'in', `(${matchIds.join(',')})`));
+      promises.push(persistRowDiffs("matches", formattedMatches));
     } else if (need("matches") && data.matches) {
-      promises.push(pgDb.from('matches').delete().neq('id', ''));
+      promises.push(clearDiffedTable("matches"));
     }
 
     if (need("transfers") && data.transfers && data.transfers.length > 0) {
@@ -2060,12 +2175,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         created_at: t.createdAt || t.created_at || new Date().toISOString(),
         tags: t.tags || []
       }));
-      promises.push(pgDb.from('transfers').upsert(formattedTransfers));
-
-      const transferIds = data.transfers.map((x: any) => x.id);
-      promises.push(pgDb.from('transfers').delete().not('id', 'in', `(${transferIds.join(',')})`));
+      promises.push(persistRowDiffs("transfers", formattedTransfers));
     } else if (need("transfers") && data.transfers) {
-      promises.push(pgDb.from('transfers').delete().neq('id', ''));
+      promises.push(clearDiffedTable("transfers"));
     }
 
     if (need("legionnaires") && data.legionnaires && data.legionnaires.length > 0) {
@@ -2083,12 +2195,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         created_at: l.createdAt || l.created_at || new Date().toISOString(),
         tags: l.tags || []
       }));
-      promises.push(pgDb.from('legionnaires').upsert(formattedLegionnaires));
-
-      const legionId = data.legionnaires.map((x: any) => x.id);
-      promises.push(pgDb.from('legionnaires').delete().not('id', 'in', `(${legionId.join(',')})`));
+      promises.push(persistRowDiffs("legionnaires", formattedLegionnaires));
     } else if (need("legionnaires") && data.legionnaires) {
-      promises.push(pgDb.from('legionnaires').delete().neq('id', ''));
+      promises.push(clearDiffedTable("legionnaires"));
     }
 
     if (need("images") && data.images && data.images.length > 0) {
@@ -2104,12 +2213,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         photographer: img.photographer || null,
         photos: Array.isArray(img.photos) ? img.photos : []
       }));
-      promises.push(pgDb.from('images').upsert(formattedImages));
-
-      const imgIds = data.images.map((x: any) => x.id);
-      promises.push(pgDb.from('images').delete().not('id', 'in', `(${imgIds.join(',')})`));
+      promises.push(persistRowDiffs("images", formattedImages));
     } else if (need("images") && data.images) {
-      promises.push(pgDb.from('images').delete().neq('id', ''));
+      promises.push(clearDiffedTable("images"));
     }
 
     if (need("standings") && data.standings) {
@@ -2227,13 +2333,7 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         cup_stats: r.cupStats || null,
         created_at: r.createdAt || new Date().toISOString()
       }));
-      promises.push((async () => {
-        const del = await pgDb.from('player_season_stats').delete();
-        if (del.error) { logMessage("warn", "database", "خطا در پاک‌سازی آمار فصلی بازیکنان", del.error); return; }
-        if (rows.length === 0) return;
-        const res = await pgDb.from('player_season_stats').upsert(rows);
-        if (res.error) logMessage("warn", "database", "خطا در ذخیره آمار فصلی بازیکنان", res.error);
-      })());
+      promises.push(replaceDerivedTable("player_season_stats", rows, "خطا در ذخیره آمار فصلی بازیکنان"));
     }
 
     if (recalcRan && Array.isArray(data.coachSeasonStats)) {
@@ -2253,13 +2353,7 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         win_rate: r.winRate ?? 0,
         created_at: r.createdAt || new Date().toISOString()
       }));
-      promises.push((async () => {
-        const del = await pgDb.from('coach_season_stats').delete();
-        if (del.error) { logMessage("warn", "database", "خطا در پاک‌سازی آمار فصلی مربیان", del.error); return; }
-        if (rows.length === 0) return;
-        const res = await pgDb.from('coach_season_stats').upsert(rows);
-        if (res.error) logMessage("warn", "database", "خطا در ذخیره آمار فصلی مربیان", res.error);
-      })());
+      promises.push(replaceDerivedTable("coach_season_stats", rows, "خطا در ذخیره آمار فصلی مربیان"));
     }
 
     if (recalcRan && Array.isArray(data.teamSeasonStats)) {
@@ -2278,13 +2372,7 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         rank: r.rank ?? null,
         created_at: r.createdAt || new Date().toISOString()
       }));
-      promises.push((async () => {
-        const del = await pgDb.from('team_season_stats').delete();
-        if (del.error) { logMessage("warn", "database", "خطا در پاک‌سازی آمار فصلی تیم‌ها", del.error); return; }
-        if (rows.length === 0) return;
-        const res = await pgDb.from('team_season_stats').upsert(rows);
-        if (res.error) logMessage("warn", "database", "خطا در ذخیره آمار فصلی تیم‌ها", res.error);
-      })());
+      promises.push(replaceDerivedTable("team_season_stats", rows, "خطا در ذخیره آمار فصلی تیم‌ها"));
     }
 
     if (need("teamTransfersList") && data.teamTransfersList && data.teamTransfersList.length > 0) {
@@ -2346,12 +2434,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         view_count: a.viewCount || 0,
         click_count: a.clickCount || 0
       }));
-      promises.push(pgDb.from('ads').upsert(formattedAds));
-
-      const adIds = data.ads.map((x: any) => x.id);
-      promises.push(pgDb.from('ads').delete().not('id', 'in', `(${adIds.join(',')})`));
+      promises.push(persistRowDiffs("ads", formattedAds));
     } else if (need("ads") && data.ads) {
-      promises.push(pgDb.from('ads').delete().neq('id', ''));
+      promises.push(clearDiffedTable("ads"));
     }
 
     if (need("bracket") && data.bracket) {
@@ -2499,12 +2584,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         is_read: sub.isRead || false,
         created_at: sub.createdAt
       }));
-      promises.push(pgDb.from('submissions').upsert(formattedSubs));
-
-      const subIds = data.submissions.map((x: any) => x.id);
-      promises.push(pgDb.from('submissions').delete().not('id', 'in', `(${subIds.join(',')})`));
+      promises.push(persistRowDiffs("submissions", formattedSubs));
     } else if (need("submissions") && data.submissions) {
-      promises.push(pgDb.from('submissions').delete().neq('id', ''));
+      promises.push(clearDiffedTable("submissions"));
     }
 
     if (need("mediaFiles") && data.media_files && data.media_files.length > 0) {
@@ -2521,33 +2603,9 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
         created_at: mf.created_at || new Date().toISOString(),
         updated_at: mf.updated_at || new Date().toISOString()
       }));
-      promises.push(
-        pgDb.from('media_files')
-          .upsert(formattedMedia)
-          .then(res => {
-            if (res.error) {
-              logMessage("warn", "database", "جدول رسانه‌ها در PostgreSQL یافت نشد یا خطا دارد مپ نهایی صورت پذیرفت اما کش محلی اولویت بالاتری دارد.");
-            }
-            return res;
-          })
-      );
-
-      const mfIds = data.media_files.map((x: any) => x.id);
-      promises.push(
-        Promise.resolve(
-          pgDb.from('media_files')
-            .delete()
-            .not('id', 'in', `(${mfIds.join(',')})`)
-        ).catch(e => null)
-      );
+      promises.push(persistRowDiffs("media_files", formattedMedia));
     } else if (need("mediaFiles") && data.media_files) {
-      promises.push(
-        Promise.resolve(
-          pgDb.from('media_files')
-            .delete()
-            .neq('id', '')
-        ).catch(e => null)
-      );
+      promises.push(clearDiffedTable("media_files"));
     }
 
     const results = await Promise.all(promises);
@@ -2575,6 +2633,123 @@ export async function saveDB(options?: { skipRecalc?: boolean; tables?: Array<Di
     throw err;
   }
   });
+}
+
+// One save at a time (dbLock) used to mean one save per caller: during a long
+// recalc every waiting request queued its own full save behind it. Callers that
+// arrive while a save is running now share a single trailing save instead. The
+// dirty marks are global, so that trailing save covers every waiter at once,
+// and a caller only resolves after a save that read its marks has finished.
+interface PendingSave {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (err: any) => void;
+  tables: Set<DirtyTable | "all">;
+  /** true only while every waiter asked to skip the recalculation. */
+  allSkipRecalc: boolean;
+  waiters: number;
+  enqueuedAt: number;
+}
+
+export interface SaveQueue {
+  save(options?: SaveOptions): Promise<void>;
+  /** Callers currently waiting for the one shared follow-up save. */
+  pendingWaiters(): number;
+}
+
+export function createSaveQueue(
+  run: (options?: SaveOptions) => Promise<void>,
+  onCoalesced?: (waiters: number, waitedMs: number) => void
+): SaveQueue {
+  let activeSave: Promise<void> | null = null;
+  let pendingSave: PendingSave | null = null;
+
+  const start = (runner: () => Promise<void>) => {
+    const started = runner();
+    activeSave = started;
+    const settle = () => {
+      if (activeSave === started) activeSave = null;
+    };
+    started.then(settle, settle);
+    return started;
+  };
+
+  return {
+    pendingWaiters: () => pendingSave?.waiters ?? 0,
+    save(options?: SaveOptions): Promise<void> {
+      if (!activeSave && !pendingSave) return start(() => run(options));
+
+      if (pendingSave) {
+        const batch = pendingSave;
+        batch.waiters += 1;
+        if (!options || options.skipRecalc !== true) batch.allSkipRecalc = false;
+        for (const t of options?.tables || []) batch.tables.add(t);
+        return batch.promise;
+      }
+
+      // A save is running: create the one follow-up save everyone else shares.
+      let resolve!: () => void;
+      let reject!: (err: any) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      const batch: PendingSave = {
+        promise,
+        resolve,
+        reject,
+        tables: new Set(options?.tables || []),
+        allSkipRecalc: options ? options.skipRecalc === true : false,
+        waiters: 1,
+        enqueuedAt: Date.now(),
+      };
+      pendingSave = batch;
+
+      const startTrailingSave = () => {
+        // Callers that arrive from now on belong to the next save, not this one.
+        if (pendingSave === batch) pendingSave = null;
+        const waited = Date.now() - batch.enqueuedAt;
+        if (onCoalesced) onCoalesced(batch.waiters, waited);
+        const started = start(() =>
+          run({
+            skipRecalc: batch.allSkipRecalc ? true : undefined,
+            tables: batch.tables.size > 0 ? [...batch.tables] : undefined,
+          })
+        );
+        started.then(batch.resolve, batch.reject);
+      };
+
+      const running = activeSave;
+      if (running) running.then(startTrailingSave, startTrailingSave);
+      else startTrailingSave();
+
+      return promise;
+    },
+  };
+}
+
+const saveQueue = createSaveQueue(runSave, (waiters, waitedMs) => {
+  // Observability for the queue: only worth a line when people actually waited.
+  if (waiters > 1 && waitedMs > 2000) {
+    logMessage(
+      "info",
+      "database",
+      `ذخیره‌سازی بعدی ${waiters} درخواست را پوشش می‌دهد (انتظار ${waitedMs} میلی‌ثانیه برای پایان ذخیره قبلی).`
+    );
+  }
+});
+
+export function saveDB(options?: SaveOptions): Promise<void> {
+  if (!memoryBootstrapped) {
+    const msg = "saveDB refused: memory was never bootstrapped from PostgreSQL (fetch failed).";
+    logMessage("error", "database", msg);
+    return Promise.reject(new Error(msg));
+  }
+  return saveQueue.save(options);
+}
+
+export function pendingSaveWaiters(): number {
+  return saveQueue.pendingWaiters();
 }
 
 // Fills missing match-embedded coach ids from the CURRENT mapping.
