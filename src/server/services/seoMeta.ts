@@ -13,7 +13,9 @@
 // title/description. What users see never changes: React hydrates over it.
 import fs from "fs";
 import path from "path";
-import { toPlainText } from "../../shared/richText";
+import { sanitizeRichText, toPlainText } from "../../shared/richText";
+import { compareNewsNewestFirst } from "../../shared/newsSort";
+import { getDataRevision } from "../state";
 
 export const SITE_ORIGIN = "https://tabefotbal.ir";
 export const SITE_NAME = "تب فوتبال";
@@ -193,6 +195,8 @@ export function resolveDetailMeta(kind: DetailKind, id: string, db: any): SeoMet
           "@type": "NewsArticle",
           headline: plainTitle,
           description,
+          articleBody: toPlainText(item.content).slice(0, 5000) || description,
+          inLanguage: "fa-IR",
           image: toAbsoluteUrl(item.image),
           datePublished: item.createdAt,
           dateModified: item.updatedAt || item.createdAt,
@@ -337,6 +341,259 @@ export function injectSeoMeta(shell: string, meta: SeoMeta): string {
   return html;
 }
 
+// ---- Crawler / AI-readable body content ----
+// The app is a CSR SPA, so without JavaScript the <body> is an empty <div id="root">.
+// These pure helpers render a semantic HTML summary of the page from the
+// in-memory DB and inject it into #root. React's createRoot() replaces the
+// container on mount, so browser users still get the full SPA while crawlers,
+// AI tools and no-JS clients get real Persian text, headlines, article bodies
+// and standings.
+
+const HOME_NEWS_LIMIT = 20;
+const LIST_NEWS_LIMIT = 30;
+
+function linkTag(href: string, text: string): string {
+  return `<a href="${escapeHtml(SITE_ORIGIN + href)}">${escapeHtml(text)}</a>`;
+}
+
+function newsListHtml(news: any[], limit: number): string {
+  const items = [...(Array.isArray(news) ? news : [])].sort(compareNewsNewestFirst).slice(0, limit);
+  if (items.length === 0) return "";
+  const lis = items.map((item) => {
+    const id = String(item?.id || "");
+    const title = toPlainText(item?.title) || "خبر";
+    const summary = toPlainText(item?.summary);
+    return `<li>${linkTag(`/news/${encodeURIComponent(id)}`, title)}${summary ? ` — ${escapeHtml(summary)}` : ""}</li>`;
+  });
+  return `<ul>${lis.join("")}</ul>`;
+}
+
+const STANDINGS_LABELS: Record<string, string> = {
+  "pro-league": "لیگ برتر خلیج فارس",
+  "league-1": "لیگ دسته اول (آزادگان)",
+  "league-2-group-a": "لیگ دسته دوم (گروه الف)",
+  "league-2-group-b": "لیگ دسته دوم (گروه ب)",
+  futsal: "فوتسال",
+};
+
+function standingsHtml(standings: any, only?: string[]): string {
+  if (!standings || typeof standings !== "object") return "";
+  const blocks: string[] = [];
+  for (const [key, label] of Object.entries(STANDINGS_LABELS)) {
+    if (only && !only.includes(key)) continue;
+    const rows = Array.isArray(standings[key]) ? standings[key].slice(0, 20) : [];
+    if (rows.length === 0) continue;
+    const trs = rows
+      .map((row: any) => {
+        const cells = [row?.rank, row?.team, row?.played, row?.goalDifference, row?.points]
+          .map((v) => `<td>${escapeHtml(v ?? "")}</td>`)
+          .join("");
+        return `<tr>${cells}</tr>`;
+      })
+      .join("");
+    blocks.push(
+      `<h3>${escapeHtml(label)}</h3><table><thead><tr><th>رتبه</th><th>تیم</th><th>بازی</th><th>تفاضل</th><th>امتیاز</th></tr></thead><tbody>${trs}</tbody></table>`
+    );
+  }
+  return blocks.length > 0 ? `<section><h2>جدول رده‌بندی</h2>${blocks.join("")}</section>` : "";
+}
+
+function transfersHtml(transfers: any[]): string {
+  const items = (Array.isArray(transfers) ? transfers : []).slice(-LIST_NEWS_LIMIT).reverse();
+  if (items.length === 0) return "";
+  const lis = items.map((t: any) => {
+    const player = t?.playerName || t?.name || "انتقال";
+    const from = t?.fromTeam || "";
+    const to = t?.toTeam || "";
+    const desc = toPlainText(t?.description || t?.details || "");
+    return `<li>${escapeHtml(player)}${from || to ? ` — از ${escapeHtml(from)} به ${escapeHtml(to)}` : ""}${desc ? `: ${escapeHtml(desc)}` : ""}</li>`;
+  });
+  return `<ul>${lis.join("")}</ul>`;
+}
+
+function galleryListHtml(images: any[]): string {
+  const items = (Array.isArray(images) ? images : []).slice(0, LIST_NEWS_LIMIT);
+  if (items.length === 0) return "";
+  const lis = items.map((img: any) => {
+    const title = img?.title || img?.caption || "گالری تصاویر";
+    const desc = toPlainText(img?.description || img?.altText || "");
+    return `<li>${linkTag(`/gallery/${encodeURIComponent(String(img?.id || ""))}`, title)}${desc ? ` — ${escapeHtml(desc)}` : ""}</li>`;
+  });
+  return `<ul>${lis.join("")}</ul>`;
+}
+
+function matchesHtml(matches: any[]): string {
+  const items = (Array.isArray(matches) ? matches : []).slice(0, LIST_NEWS_LIMIT);
+  if (items.length === 0) return "";
+  const lis = items.map((m: any) => {
+    const home = m?.teamHome || "—";
+    const away = m?.teamAway || "—";
+    const score = m?.scoreHome != null || m?.scoreAway != null ? ` ${m?.scoreHome ?? ""} - ${m?.scoreAway ?? ""} ` : " vs ";
+    const date = m?.date ? ` (${String(m.date)})` : "";
+    return `<li>${escapeHtml(home)}${escapeHtml(score)}${escapeHtml(away)}${escapeHtml(date)}</li>`;
+  });
+  return `<ul>${lis.join("")}</ul>`;
+}
+
+function teamsHtml(teams: any[]): string {
+  const items = (Array.isArray(teams) ? teams : []).slice(0, 100);
+  if (items.length === 0) return "";
+  const lis = items
+    .filter((t: any) => t?.id && t?.name)
+    .map((t: any) => `<li>${linkTag(`/team/${encodeURIComponent(String(t.id))}`, String(t.name))}</li>`);
+  return lis.length > 0 ? `<ul>${lis.join("")}</ul>` : "";
+}
+
+function detailContentHtml(pathname: string, db: any): string {
+  const match = pathname.match(/^\/(news|team|player|match|coach|gallery)\/([^/]+)$/);
+  if (!match) return "";
+  const kind = match[1] as DetailKind;
+  const id = decodeURIComponent(match[2]);
+  const table = (db || {})[DETAIL_TABLES[kind]] || [];
+  const item = table.find((row: any) => String(row?.id) === String(id));
+  if (!item) return "";
+
+  switch (kind) {
+    case "news": {
+      const title = toPlainText(item.title) || "خبر";
+      const summary = toPlainText(item.summary);
+      const body = sanitizeRichText(item.content);
+      const meta: string[] = [];
+      if (item.createdAt) meta.push(`<p>تاریخ انتشار: ${escapeHtml(String(item.createdAt))}</p>`);
+      if (item.category) meta.push(`<p>دسته: ${escapeHtml(String(item.category))}</p>`);
+      return (
+        `<article><h1>${escapeHtml(title)}</h1>${meta.join("")}` +
+        `${summary ? `<p>${escapeHtml(summary)}</p>` : ""}` +
+        `${body ? `<div>${body}</div>` : ""}</article>`
+      );
+    }
+    case "team": {
+      const name = String(item.name || "");
+      const players = ((db || {}).players || []).filter(
+        (p: any) => String(p?.teamId ?? "") === String(item.id) || (name && p?.teamName === name)
+      );
+      const coaches = ((db || {}).coaches || []).filter(
+        (c: any) => String(c?.teamId ?? "") === String(item.id) || (name && c?.teamName === name)
+      );
+      const playerLis = players
+        .slice(0, 60)
+        .map((p: any) => `<li>${escapeHtml(p?.name || "")}${p?.position ? ` — ${escapeHtml(String(p.position))}` : ""}</li>`)
+        .join("");
+      const coachLis = coaches.map((c: any) => `<li>${escapeHtml(c?.name || "")}</li>`).join("");
+      return (
+        `<article><h1>${escapeHtml(name)}</h1>` +
+        `${coachLis ? `<h2>مربی</h2><ul>${coachLis}</ul>` : ""}` +
+        `${playerLis ? `<h2>بازیکنان</h2><ul>${playerLis}</ul>` : ""}</article>`
+      );
+    }
+    case "player": {
+      const facts: Array<[string, unknown]> = [
+        ["تیم", item.teamName],
+        ["پست", item.position],
+        ["ملیت", item.nationality],
+        ["تاریخ تولد", item.birthDate],
+        ["قد", item.height],
+      ];
+      const rows = facts
+        .filter(([, v]) => v !== undefined && v !== null && v !== "")
+        .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
+        .join("");
+      return `<article><h1>${escapeHtml(String(item.name || ""))}</h1>${rows ? `<dl>${rows}</dl>` : ""}</article>`;
+    }
+    case "match": {
+      const title = `${item.teamHome || "—"} ${item.scoreHome ?? ""} - ${item.scoreAway ?? ""} ${item.teamAway || "—"}`;
+      const meta = item.date ? `<p>تاریخ: ${escapeHtml(String(item.date))}</p>` : "";
+      const events = Array.isArray(item.events)
+        ? item.events
+            .map((ev: any) => {
+              const minute = ev?.minute != null ? `${ev.minute}'` : "";
+              const player = ev?.playerName || ev?.player || "";
+              const type = ev?.type || ev?.eventType || "";
+              return `<li>${escapeHtml(minute)} ${escapeHtml(player)}${type ? ` (${escapeHtml(String(type))})` : ""}</li>`;
+            })
+            .join("")
+        : "";
+      return `<article><h1>${escapeHtml(title)}</h1>${meta}${events ? `<ul>${events}</ul>` : ""}</article>`;
+    }
+    case "coach": {
+      const team = item.teamName ? `<p>تیم: ${escapeHtml(String(item.teamName))}</p>` : "";
+      return `<article><h1>${escapeHtml(String(item.name || ""))}</h1>${team}</article>`;
+    }
+    case "gallery": {
+      const title = String(item.title || item.caption || "گالری مصور فوتبال");
+      const description = toPlainText(item.description || item.altText || "");
+      const photos = Array.isArray(item.photos) ? item.photos : [];
+      const photoLis = photos
+        .map((p: any) => {
+          const url = typeof p === "string" ? p : p?.url || "";
+          const caption = typeof p === "object" && p ? toPlainText(p.caption || p.altText || "") : "";
+          return url ? `<li><a href="${escapeHtml(toAbsoluteUrl(url))}">${escapeHtml(caption || url)}</a></li>` : "";
+        })
+        .join("");
+      return (
+        `<article><h1>${escapeHtml(title)}</h1>` +
+        `${description ? `<p>${escapeHtml(description)}</p>` : ""}` +
+        `${photoLis ? `<ul>${photoLis}</ul>` : ""}</article>`
+      );
+    }
+  }
+}
+
+export function renderContentHtml(pathname: string, db: any): string {
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const detail = detailContentHtml(clean, db);
+  if (detail) return detail;
+
+  const src = db || {};
+  const news = src.news || [];
+  const tabDesc = (path: string) => {
+    const def = TAB_DEFS[path];
+    return def ? `<p>${escapeHtml(def.description)}</p>` : "";
+  };
+  switch (clean) {
+    case "/":
+      return (
+        `<h1>تب فوتبال — پورتال جامع فوتبال ایران</h1>${tabDesc("/")}` +
+        `<section><h2>آخرین اخبار فوتبال ایران</h2>${newsListHtml(news, HOME_NEWS_LIMIT)}</section>` +
+        standingsHtml(src.standings)
+      );
+    case "/news":
+      return `<h1>آخرین اخبار فوتبال ایران</h1>${tabDesc("/news")}${newsListHtml(news, LIST_NEWS_LIMIT)}`;
+    case "/transfers":
+      return `<h1>نقل و انتقالات فوتبال ایران</h1>${tabDesc("/transfers")}${transfersHtml(src.transfers)}`;
+    case "/gallery":
+      return `<h1>گالری تصاویر فوتبال</h1>${tabDesc("/gallery")}${galleryListHtml(src.images)}`;
+    case "/live-scores":
+      return `<h1>نتایج زنده فوتبال</h1>${tabDesc("/live-scores")}${matchesHtml(src.matches)}`;
+    case "/pro-league":
+      return `<h1>لیگ برتر خلیج فارس</h1>${tabDesc("/pro-league")}${standingsHtml(src.standings, ["pro-league"])}`;
+    case "/league-1":
+      return `<h1>لیگ دسته اول آزادگان</h1>${tabDesc("/league-1")}${standingsHtml(src.standings, ["league-1"])}`;
+    case "/league-2":
+      return `<h1>لیگ دسته دوم کشوری</h1>${tabDesc("/league-2")}${standingsHtml(src.standings, ["league-2-group-a", "league-2-group-b"])}`;
+    case "/hazfi-cup":
+      return `<h1>جام حذفی فوتبال ایران</h1>${tabDesc("/hazfi-cup")}${newsListHtml(news.filter((n: any) => n?.category === "hazfi-cup"), HOME_NEWS_LIMIT)}`;
+    case "/stats":
+      return `<h1>آمار بازیکنان فوتبال ایران</h1>${tabDesc("/stats")}${standingsHtml(src.standings)}`;
+    case "/market":
+      return `<h1>ترنسفر مارکت فوتبال ایران</h1>${tabDesc("/market")}<h2>تیم‌ها</h2>${teamsHtml(src.teams)}`;
+    default:
+      return "";
+  }
+}
+
+// Injects pre-rendered body content into the SPA mount point. React's
+// createRoot() wipes #root on mount, so this never duplicates visible content
+// for JS users; no-JS clients and crawlers get readable HTML instead of an
+// empty body. Shells without the mount point are returned unchanged.
+export function injectSeoContent(shell: string, content: string): string {
+  if (!content) return shell;
+  const marker = '<div id="root"></div>';
+  if (!shell.includes(marker)) return shell;
+  const wrapped = `<div id="root"><main data-ssr="1" dir="rtl">${content}</main></div>`;
+  return shell.replace(marker, () => wrapped);
+}
+
 // ---- tiny runtime (impure part kept minimal; everything above is pure) ----
 
 let shellCache: string | null = null;
@@ -347,18 +604,21 @@ export function getSeoShell(distPath: string): string {
   return shellCache;
 }
 
-const pageCache = new Map<string, { html: string; expires: number }>();
+const pageCache = new Map<string, { html: string; expires: number; revision: number }>();
 const PAGE_CACHE_TTL_MS = 5 * 60 * 1000;
 const PAGE_CACHE_MAX = 1000;
 
 export function renderSeoPage(pathname: string, distPath: string, db: any): string {
   const meta = resolveSeoMeta(pathname, db);
+  const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const now = Date.now();
-  const hit = pageCache.get(meta.canonical);
-  if (hit && hit.expires > now) return hit.html;
-  const html = injectSeoMeta(getSeoShell(distPath), meta);
+  const revision = getDataRevision();
+  const hit = pageCache.get(cleanPath);
+  if (hit && hit.expires > now && hit.revision === revision) return hit.html;
+  const content = renderContentHtml(pathname, db);
+  const html = injectSeoContent(injectSeoMeta(getSeoShell(distPath), meta), content);
   if (pageCache.size >= PAGE_CACHE_MAX) pageCache.clear();
-  pageCache.set(meta.canonical, { html, expires: now + PAGE_CACHE_TTL_MS });
+  pageCache.set(cleanPath, { html, expires: now + PAGE_CACHE_TTL_MS, revision });
   return html;
 }
 
