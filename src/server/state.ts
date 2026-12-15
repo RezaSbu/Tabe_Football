@@ -80,6 +80,44 @@ const LITE_DROPPED_TABLES = new Set([
   "lifecycleReasons",
 ]);
 
+// Hero slides may point at news older than the lite news slice (newest 60).
+// Copy the referenced entity's display metadata onto the slide so the slider
+// never falls back to viewCount 0 for curated slides outside the slice.
+function enrichHeroSlidesWithSourceMeta(slides: any[], src: any): any[] {
+  const tables: Record<string, any[]> = {
+    news: Array.isArray(src.news) ? src.news : [],
+    transfer: Array.isArray(src.transfers) ? src.transfers : [],
+    legionnaire: Array.isArray(src.legionnaires) ? src.legionnaires : [],
+    image: Array.isArray(src.images) ? src.images : [],
+  };
+  return slides.map((slide: any) => {
+    if (!slide || typeof slide !== "object") return slide;
+    const sourceType = String(slide.sourceType ?? slide.source_type ?? "");
+    const sourceId = slide.sourceId ?? slide.source_id;
+    if (!sourceId) return slide;
+    const list = tables[sourceType];
+    if (!list) return slide;
+    const source = list.find((row: any) => row && String(row.id) === String(sourceId));
+    if (!source) return slide;
+    const out = { ...slide };
+    out.sourceViewCount = source.viewCount || 0;
+    if (sourceType === "news") {
+      out.sourceCreatedAt = source.createdAt || source.created_at || "";
+      out.sourceCategory = source.category || "";
+    } else if (sourceType === "transfer") {
+      out.sourceCreatedAt = source.createdAt || source.created_at || (source.date ? `${source.date}T12:00:00.000Z` : "");
+      out.sourceCategory = "transfers";
+    } else if (sourceType === "legionnaire") {
+      out.sourceCreatedAt = source.createdAt || source.created_at || "";
+      out.sourceCategory = "legionnaires";
+    } else if (sourceType === "image") {
+      out.sourceCreatedAt = source.createdAt || source.created_at || "";
+      out.sourceCategory = "gallery";
+    }
+    return out;
+  });
+}
+
 export function buildLitePayload(db: any): any {
   const src = db || {};
   const lite: any = {};
@@ -88,6 +126,9 @@ export function buildLitePayload(db: any): any {
   }
   const news = Array.isArray(src.news) ? src.news : [];
   lite.news = sortNewsNewestFirst(news).slice(0, LITE_NEWS_LIMIT);
+  if (Array.isArray(src.heroSlides)) {
+    lite.heroSlides = enrichHeroSlidesWithSourceMeta(src.heroSlides, src);
+  }
   // Two fields are only ever read on a detail surface that already fetches
   // the entity itself, yet they were 55% of the public body (measured
   // 2026-11-27: ratingsHistory 1.95MB of 6.09MB raw, lineups+events 1.6MB):
