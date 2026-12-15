@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { escapeHtml, injectSeoMeta, resolveDetailMeta, resolveSeoMeta, resolveTabMeta, toAbsoluteUrl } from "./seoMeta";
+import {
+  escapeHtml,
+  injectSeoContent,
+  injectSeoMeta,
+  renderContentHtml,
+  resolveDetailMeta,
+  resolveSeoMeta,
+  resolveTabMeta,
+  toAbsoluteUrl,
+} from "./seoMeta";
 
 const SHELL = [
   "<!doctype html>",
@@ -142,5 +151,80 @@ describe("injectSeoMeta", () => {
     expect(html).toContain("<title>آخرین اخبار فوتبال ایران | تب فوتبال</title>");
     expect(html).toContain('rel="canonical"');
     expect(html).toContain("og:title");
+  });
+});
+
+describe("renderContentHtml", () => {
+  const DB = {
+    news: [
+      {
+        id: "n1",
+        title: "عنوان خبر <b>تست</b>",
+        summary: "خلاصه خبر",
+        content: "<p>متن کامل خبر</p><script>alert(1)</script>",
+        category: "pro-league",
+        createdAt: "2026-10-01T00:00:00Z",
+      },
+    ],
+    teams: [{ id: "t1", name: "پرسپولیس" }],
+    players: [{ id: "p1", name: "بازیکن تست", teamName: "پرسپولیس", position: "مهاجم" }],
+    matches: [{ id: "m1", teamHome: "الف", teamAway: "ب", scoreHome: 2, scoreAway: 1, date: "2026-10-01" }],
+    coaches: [{ id: "c1", name: "مربی تست", teamName: "پرسپولیس" }],
+    images: [{ id: "g1", title: "آلبوم تست", photos: [{ url: "/uploads/g.jpg", caption: "عکس" }] }],
+    standings: {
+      "pro-league": [
+        { rank: 1, team: "پرسپولیس", played: 10, goalDifference: 5, points: 22 },
+      ],
+    },
+    transfers: [{ id: "tr1", playerName: "بازیکن منتقل‌شده", fromTeam: "استقلال", toTeam: "پرسپولیس" }],
+  };
+
+  it("renders readable home content with news links and standings", () => {
+    const html = renderContentHtml("/", DB);
+    expect(html).toContain("آخرین اخبار فوتبال ایران");
+    expect(html).toContain("https://tabefotbal.ir/news/n1");
+    expect(html).toContain("پرسپولیس");
+    expect(html).toContain("22");
+  });
+
+  it("renders a full news article and strips dangerous markup", () => {
+    const html = renderContentHtml("/news/n1", DB);
+    expect(html).toContain("عنوان خبر تست");
+    expect(html).toContain("متن کامل خبر");
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("alert(1)");
+  });
+
+  it("renders detail pages for team, player, match, coach and gallery", () => {
+    expect(renderContentHtml("/team/t1", DB)).toContain("بازیکن تست");
+    expect(renderContentHtml("/player/p1", DB)).toContain("مهاجم");
+    expect(renderContentHtml("/match/m1", DB)).toContain("2 - 1");
+    expect(renderContentHtml("/coach/c1", DB)).toContain("مربی تست");
+    expect(renderContentHtml("/gallery/g1", DB)).toContain("عکس");
+  });
+
+  it("renders tab pages and returns empty for unknown paths or admin", () => {
+    expect(renderContentHtml("/transfers", DB)).toContain("بازیکن منتقل‌شده");
+    expect(renderContentHtml("/gallery", DB)).toContain("آلبوم تست");
+    expect(renderContentHtml("/live-scores", DB)).toContain("الف");
+    expect(renderContentHtml("/pro-league", DB)).toContain("پرسپولیس");
+    expect(renderContentHtml("/unknown-path", DB)).toBe("");
+    expect(renderContentHtml("/admin", DB)).toBe("");
+  });
+});
+
+describe("injectSeoContent", () => {
+  it("injects content into #root without touching the shell otherwise", () => {
+    const shell = '<html><body><div id="root"></div><script src="/x.js"></script></body></html>';
+    const html = injectSeoContent(shell, "<h1>سلام</h1>");
+    expect(html).toContain('<div id="root"><main data-ssr="1" dir="rtl"><h1>سلام</h1></main></div>');
+    expect(html).not.toContain('<div id="root"></div>');
+    expect(html).toContain('<script src="/x.js"></script>');
+  });
+
+  it("returns the shell unchanged when there is no content or no mount point", () => {
+    const shell = '<html><body><div id="root"></div></body></html>';
+    expect(injectSeoContent(shell, "")).toBe(shell);
+    expect(injectSeoContent("<html><body></body></html>", "<h1>x</h1>")).toBe("<html><body></body></html>");
   });
 });

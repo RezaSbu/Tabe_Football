@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import { ArrowRight, Loader2, Eye, MapPin, Trophy, Star, Shirt, FileText } from "lucide-react";
-import { getSafeImageUrl, formatStatNumber } from "../utils";
+import { getSafeImageUrl, formatStatNumber, formatCompactViews } from "../utils";
 
 export default function LegionnaireDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -77,7 +77,7 @@ export default function LegionnaireDetailPage() {
               </div>
               <div className="mt-4 flex items-center gap-1.5 text-cyan-200/60">
                 <Eye className="h-3.5 w-3.5" />
-                <span className="text-[11px] font-medium">{formatStatNumber(legionnaire.viewCount || 0)} بازدید</span>
+                <span className="text-[11px] font-medium">{formatCompactViews(legionnaire.viewCount || 0)} بازدید</span>
               </div>
             </div>
 

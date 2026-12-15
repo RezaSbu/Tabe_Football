@@ -10,7 +10,7 @@ import MatchWeekWidget from "../components/MatchWeekWidget";
 import useLightTheme from "../hooks/useLightTheme";
 import AdSlot, { isAdActive } from "../components/AdSlot";
 import { AdItem } from "../types";
-import { formatStatNumber } from "../utils";
+import { formatStatNumber, formatCompactViews } from "../utils";
 import { sortNewsNewestFirst } from "../shared/newsSort";
 import RichText from "../components/ui/RichText";
 import { toPlainText } from "../shared/richText";
@@ -248,7 +248,7 @@ export default function HomePage({
                             </span>
                             <span>{new Date(art.createdAt).toLocaleDateString("fa-IR-u-nu-latn")}</span>
                             <span>•</span>
-                            <span>{formatStatNumber(art.viewCount)} بازدید</span>
+                            <span>{formatCompactViews(art.viewCount)} بازدید</span>
                           </div>
                           <h3 className="font-extrabold text-sm text-white group-hover:text-red-400 transition leading-snug line-clamp-2"><RichText inline text={art.title} /></h3>
                           <p className="mt-1.5 text-xs text-gray-400 line-clamp-2 leading-relaxed"><RichText inline text={art.summary} /></p>

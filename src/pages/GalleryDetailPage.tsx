@@ -3,7 +3,7 @@ import { useParams, Link } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import { ArrowRight, Loader2, Eye, Tag, Calendar, User, Clock, Images, X, ChevronLeft, ChevronRight, Download, Lock } from "lucide-react";
 import { ImageItem, GalleryPhoto } from "../types";
-import { getSafeImageUrl, getTimeAgoPersian, formatStatNumber } from "../utils";
+import { getSafeImageUrl, getTimeAgoPersian, formatStatNumber, formatCompactViews } from "../utils";
 
 const MAX_GALLERY_PHOTOS = 30;
 
@@ -206,7 +206,7 @@ export default function GalleryDetailPage() {
           )}
           <span className="flex items-center gap-1 rounded-lg bg-emerald-500/[0.08] border border-emerald-500/30 px-2.5 py-1 text-emerald-200 shadow-[0_0_12px_-4px_rgba(16,185,129,0.5)]">
             <Eye className="h-3 w-3 text-emerald-400" />
-            {formatStatNumber(album.viewCount || 0)} بازدید
+            {formatCompactViews(album.viewCount || 0)} بازدید
           </span>
           {photographer && (
             <span className="flex items-center gap-1 rounded-lg bg-gradient-to-b from-white/[0.06] to-transparent border border-white/10 px-2.5 py-1 text-slate-200">
