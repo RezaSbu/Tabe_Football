@@ -3,4 +3,17 @@ Allow: /
 Disallow: /api/
 Disallow: /admin
 
+# AI assistants and search crawlers are welcome to read the public pages.
+User-agent: GPTBot
+User-agent: ChatGPT-User
+User-agent: OAI-SearchBot
+User-agent: PerplexityBot
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: CCBot
+User-agent: Google-Extended
+Allow: /
+Disallow: /api/
+Disallow: /admin
+
 Sitemap: https://tabefotbal.ir/sitemap.xml
