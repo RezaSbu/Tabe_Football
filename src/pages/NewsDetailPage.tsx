@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import { ArrowRight, Loader2, Tag, Clock } from "lucide-react";
-import { getSafeImageUrl, formatStatNumber } from "../utils";
+import { getSafeImageUrl, formatStatNumber, formatCompactViews } from "../utils";
 import { useSmartNavigate } from "../hooks/useSmartNavigate";
 import ShareButton from "../components/ui/ShareButton";
 import RichText from "../components/ui/RichText";
@@ -173,7 +173,7 @@ export default function NewsDetailPage() {
             <h1 className="font-black text-xl sm:text-3xl text-white leading-snug"><RichText inline text={article.title} /></h1>
             <div className="flex flex-wrap items-center gap-4 text-xs text-gray-400 border-b border-white/5 pb-3">
               <span>{new Date(article.createdAt).toLocaleDateString("fa-IR-u-nu-latn", { dateStyle: "long" })}</span>
-              <span>{formatStatNumber(article.viewCount ?? 0)} بازدید</span>
+              <span>{formatCompactViews(article.viewCount ?? 0)} بازدید</span>
               <span className="mr-auto"><ShareButton title={plainTitle} /></span>
             </div>
           </header>

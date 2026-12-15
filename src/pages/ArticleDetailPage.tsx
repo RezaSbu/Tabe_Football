@@ -10,11 +10,11 @@ import {
 } from "lucide-react";
 import RichText from "../components/ui/RichText";
 import { toPlainText } from "../shared/richText";
+import { formatCompactViews } from "../utils";
 
 interface ArticleDetailPageProps {
   article: any;
   setActiveArticle: (article: any) => void;
-  formatStatNumber: (n: any) => string;
   getSafeImageUrl: (url: string) => string;
 }
 
@@ -34,7 +34,6 @@ const getPersianCategory = (cat: string) => {
 const ArticleDetailPage: React.FC<ArticleDetailPageProps> = ({
   article,
   setActiveArticle,
-  formatStatNumber,
   getSafeImageUrl,
 }) => {
   return (
@@ -75,7 +74,7 @@ const ArticleDetailPage: React.FC<ArticleDetailPageProps> = ({
           </span>
           <span className="flex items-center gap-1.5">
             <Eye className="h-4 w-4 text-gray-500" />{" "}
-            {formatStatNumber(article.viewCount)} بازدید
+            {formatCompactViews(article.viewCount)} بازدید
           </span>
           <span className="flex items-center gap-1.5">
             <User className="h-4 w-4 text-gray-500" /> تحریریه تب فوتبال

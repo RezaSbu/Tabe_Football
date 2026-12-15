@@ -1,5 +1,5 @@
 import { Search, Eye, Tag } from "lucide-react";
-import { formatStatNumber } from "../utils";
+import { formatStatNumber, formatCompactViews } from "../utils";
 import { LegionnaireItem } from "../types";
 
 interface LegionnairesPageProps {
@@ -98,7 +98,7 @@ function LegionnairesPage({
               <div className="flex items-center justify-between border-t border-white/5 pt-2.5">
                 <span className="flex items-center gap-1 text-[11px] text-gray-500">
                   <Eye className="h-3 w-3" />
-                  {formatStatNumber(leg.viewCount || 0)} بازدید
+                  {formatCompactViews(leg.viewCount || 0)} بازدید
                 </span>
 
                 {leg.tags && leg.tags.length > 0 && (

@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { ImageItem, GalleryPhoto } from "../types";
 import EmptyState from "./ui/EmptyState";
 import { Camera, Search, Eye, Tag, User, Clock, Images, ZoomIn } from "lucide-react";
-import { getSafeImageUrl, getTimeAgoPersian, formatStatNumber } from "../utils";
+import { getSafeImageUrl, getTimeAgoPersian, formatStatNumber, formatCompactViews } from "../utils";
 
 interface PhotoGalleryProps {
   images: ImageItem[];
@@ -163,7 +163,7 @@ export default function PhotoGallery({ images, initialSearchTag = "" }: PhotoGal
                   {/* View badge */}
                   <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-black/70 backdrop-blur border border-amber-500/20 px-2 py-1 text-[9px] font-bold text-amber-300">
                     <Eye className="h-3 w-3" />
-                    {formatStatNumber(viewCount)}
+                    {formatCompactViews(viewCount)}
                   </span>
 
                   {/* Hover overlay: loupe + photo count */}

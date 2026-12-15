@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { NewsItem, TransferItem, HeroSlideItem, LegionnaireItem } from "../types";
 import { ChevronLeft, ChevronRight, Eye, Calendar, ArrowUpRight } from "lucide-react";
-import { getSafeImageUrl, formatStatNumber } from "../utils";
+import { getSafeImageUrl, formatStatNumber, formatCompactViews } from "../utils";
 import RichText from "./ui/RichText";
 import { toPlainText } from "../shared/richText";
 
@@ -184,7 +184,7 @@ export default function NewsSlider({ news, transfers = [], heroSlides = [], legi
           </span>
           <span className="flex items-center gap-1 text-[10px] sm:text-xs text-gray-300 mr-2">
             <Eye className="h-3 w-3 text-cyan-400" />
-            {formatStatNumber(currentArticle.viewCount || 0)} بازدید
+            {formatCompactViews(currentArticle.viewCount || 0)} بازدید
           </span>
         </div>
 

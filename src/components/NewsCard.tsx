@@ -1,7 +1,7 @@
 import React from "react";
 import { NewsItem } from "../types";
 import { Calendar, Eye, ArrowLeft, Tag } from "lucide-react";
-import { getSafeImageUrl, formatStatNumber } from "../utils";
+import { getSafeImageUrl, formatStatNumber, formatCompactViews } from "../utils";
 import RichText from "./ui/RichText";
 import { toPlainText } from "../shared/richText";
 
@@ -82,7 +82,7 @@ export default function NewsCard({ newsItem, onClick, onTagClick }: NewsCardProp
         <div className="p-4 pt-0 border-t border-white/[0.03] mt-2 flex items-center justify-between text-[10px] text-slate-400 font-medium">
           <span className="flex items-center gap-1">
             <Eye className="h-3 w-3 text-slate-500" />
-            {formatStatNumber(newsItem.viewCount)} بازدید
+            {formatCompactViews(newsItem.viewCount)} بازدید
             {(newsItem.viewCount ?? 0) > 5000 && (
               <span className="mr-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-1.5 py-px text-[9px] font-black text-amber-300">داغ</span>
             )}

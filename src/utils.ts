@@ -179,6 +179,20 @@ export function formatStatNumber(value: number | string | null | undefined): str
   return toEnglishDigits(String(value));
 }
 
+// Compact view counter: exact number under 1000, then K for thousands and M
+// for millions. One decimal, truncated (never rounded up: 1499 → 1.4K,
+// 1532 → 1.5K). Trailing ".0" is dropped (2000 → 2K). Latin digits + ASCII K/M.
+export function formatCompactViews(value: number | string | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const n = Number(toEnglishDigits(String(value)));
+  if (!Number.isFinite(n) || n < 1000) return formatStatNumber(value);
+  const divisor = n >= 1_000_000 ? 1_000_000 : 1000;
+  const suffix = n >= 1_000_000 ? "M" : "K";
+  const tenths = Math.floor((n / divisor) * 10);
+  const text = (tenths / 10).toFixed(1).replace(/\.0$/, "");
+  return `${text}${suffix}`;
+}
+
 // Market-value rank among ALL players (every league, no filter): competition
 // ranking over finite marketValue.value entries (1,2,2,4 on ties). Returns
 // null when the player has no value or nobody else has one — callers render
