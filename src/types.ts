@@ -208,6 +208,11 @@ export interface HeroSlideItem {
   sourceId?: string;
   active: boolean;
   sort_order: number;
+  // Enriched on the server for the lite payload (source entity metadata, so
+  // slides pointing at news outside the newest-60 slice still show real data).
+  sourceViewCount?: number;
+  sourceCreatedAt?: string;
+  sourceCategory?: string;
 }
 
 export interface ContactSubmission {

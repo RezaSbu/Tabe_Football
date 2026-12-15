@@ -583,14 +583,17 @@ export function renderContentHtml(pathname: string, db: any): string {
 }
 
 // Injects pre-rendered body content into the SPA mount point. React's
-// createRoot() wipes #root on mount, so this never duplicates visible content
-// for JS users; no-JS clients and crawlers get readable HTML instead of an
-// empty body. Shells without the mount point are returned unchanged.
+// createRoot() wipes #root on mount. The fallback is hidden inline so JS users
+// never see a flash of unstyled text while the bundle loads; a <noscript>
+// style unhides it when JS is disabled. Crawlers/AI tools still see the full
+// text in the initial HTML. Shells without the mount point are returned as-is.
 export function injectSeoContent(shell: string, content: string): string {
   if (!content) return shell;
   const marker = '<div id="root"></div>';
   if (!shell.includes(marker)) return shell;
-  const wrapped = `<div id="root"><main data-ssr="1" dir="rtl">${content}</main></div>`;
+  const wrapped =
+    `<div id="root"><main data-ssr="1" dir="rtl" style="display:none">${content}</main></div>` +
+    `<noscript><style>[data-ssr]{display:block !important}</style></noscript>`;
   return shell.replace(marker, () => wrapped);
 }
 

@@ -86,7 +86,6 @@ describe("buildLitePayload", () => {
       "stats",
       "transfers",
       "teamTransfersList",
-      "heroSlides",
       "ads",
       "coaches",
       "liveGoals",
@@ -102,8 +101,36 @@ describe("buildLitePayload", () => {
     ]) {
       expect(lite[k], `key ${k}`).toBe(db[k as keyof typeof db]);
     }
+    expect(lite.heroSlides).toEqual(db.heroSlides);
     expect(lite.currentSeason).toBe(db.currentSeason);
     expect(lite.lastScraped).toBe(db.lastScraped);
+  });
+
+  it("enriches hero slides with source metadata without adding old news to the slice", () => {
+    const db = fullDb();
+    db.news[0] = { ...db.news[0], viewCount: 2345, category: "pro-league" } as any;
+    db.heroSlides = [
+      { id: "hs1", sourceType: "news", sourceId: "n0", title: "old", active: true },
+      { id: "hs2", sourceType: "news", sourceId: "n99", title: "new", active: true },
+      { id: "hs3", sourceType: "custom", sourceId: "", title: "custom", active: true },
+      { id: "hs4", sourceType: "news", sourceId: "missing", title: "gone", active: true },
+    ] as any;
+    const lite = buildLitePayload(db);
+    // The old referenced news is NOT added to the public news slice...
+    expect(lite.news.some((n: any) => n.id === "n0")).toBe(false);
+    // ...but its metadata is copied onto the slide so the slider shows real data.
+    expect(lite.heroSlides[0]).toMatchObject({
+      id: "hs1",
+      sourceViewCount: 2345,
+      sourceCategory: "pro-league",
+    });
+    expect(lite.heroSlides[0].sourceCreatedAt).toBe(db.news[0].createdAt);
+    expect(lite.heroSlides[1]).toMatchObject({ sourceViewCount: 0 });
+    expect(lite.heroSlides[1].sourceCreatedAt).toBe(db.news[99].createdAt);
+    expect(lite.heroSlides[2]).not.toHaveProperty("sourceViewCount");
+    expect(lite.heroSlides[3]).not.toHaveProperty("sourceViewCount");
+    // Original DB objects are never mutated by the projection.
+    expect(db.heroSlides[0]).not.toHaveProperty("sourceViewCount");
   });
 
   it("drops player.ratingsHistory but keeps every other player field", () => {

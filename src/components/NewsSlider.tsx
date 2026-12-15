@@ -34,15 +34,21 @@ export default function NewsSlider({ news, transfers = [], heroSlides = [], legi
     sliderArticles = activeSlides.map((slide) => {
       let viewCount = 0;
       let createdAt = new Date().toISOString();
-      let category = (slide.sourceType === "transfer" ? "transfers" : slide.sourceType === "legionnaire" ? "legionnaires" : "pro-league") as any;
-      if (slide.sourceType === "news" && slide.sourceId) {
-        const source = news.find((n) => n.id === slide.sourceId);
+      let category = (slide.sourceType === "transfer" ? "transfers" : slide.sourceType === "legionnaire" ? "legionnaires" : slide.sourceType === "image" ? "gallery" : "pro-league") as any;
+      // The lite payload enriches slides with their source entity metadata
+      // (the source news may be older than the newest-60 news slice).
+      if (typeof slide.sourceViewCount === "number") {
+        viewCount = slide.sourceViewCount;
+        if (slide.sourceCreatedAt) createdAt = slide.sourceCreatedAt;
+        if (slide.sourceCategory) category = slide.sourceCategory as any;
+      } else if (slide.sourceType === "news" && slide.sourceId) {
+        const source = news.find((n) => String(n.id) === String(slide.sourceId));
         if (source) { viewCount = source.viewCount || 0; createdAt = source.createdAt; category = source.category as any; }
       } else if (slide.sourceType === "transfer" && slide.sourceId) {
         const source = transfers.find((t) => String(t.id) === String(slide.sourceId));
         if (source) { viewCount = (source as any).viewCount || 0; createdAt = source.date ? `${source.date}T12:00:00.000Z` : new Date().toISOString(); }
       } else if (slide.sourceType === "legionnaire" && slide.sourceId) {
-        const source = legionnaires.find((l) => l.id === slide.sourceId);
+        const source = legionnaires.find((l) => String(l.id) === String(slide.sourceId));
         if (source) { viewCount = source.viewCount || 0; createdAt = (source as any).createdAt || (source as any).created_at || new Date().toISOString(); }
       }
       return {

@@ -214,10 +214,13 @@ describe("renderContentHtml", () => {
 });
 
 describe("injectSeoContent", () => {
-  it("injects content into #root without touching the shell otherwise", () => {
+  it("injects hidden content into #root with a noscript unhide rule", () => {
     const shell = '<html><body><div id="root"></div><script src="/x.js"></script></body></html>';
     const html = injectSeoContent(shell, "<h1>سلام</h1>");
-    expect(html).toContain('<div id="root"><main data-ssr="1" dir="rtl"><h1>سلام</h1></main></div>');
+    expect(html).toContain(
+      '<div id="root"><main data-ssr="1" dir="rtl" style="display:none"><h1>سلام</h1></main></div>'
+    );
+    expect(html).toContain("<noscript><style>[data-ssr]{display:block !important}</style></noscript>");
     expect(html).not.toContain('<div id="root"></div>');
     expect(html).toContain('<script src="/x.js"></script>');
   });
