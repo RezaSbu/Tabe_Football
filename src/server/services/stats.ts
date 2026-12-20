@@ -13,6 +13,12 @@ import { logMessage } from "../utils/logger";
 import { realMinute } from "../../shared/matchMinute";
 import { resolveTeam, resolveTeamLeague, normalizeLeagueKey, resolveTeamLeagueWithFallback } from "../../shared/teamMatch";
 import { coachOfTeamAt, coachOfTeamAtDated } from "../../shared/coachTenure";
+import {
+  collectRecordedTeamMatches,
+  isRatingEligible,
+  ratingAverage,
+  recordedMatchesForTeam,
+} from "../../shared/ratingEligibility";
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -928,6 +934,11 @@ export function recalculateAndSyncDatabase(): void {
 
   finishedGames.sort((a, b) => parseDateTimeRobust(a) - parseDateTimeRobust(b));
 
+  // Denominator of the two-thirds rating rule: per team + season + league +
+  // group, the finished matches in which that team side has recorded lineup
+  // data. Computed once from the full match list (before any lite stripping).
+  const recordedTeamMatchCounts = collectRecordedTeamMatches(finishedGames, db.teams, currentSeasonId);
+
   const playerMap: Record<string, any> = {};
   db.players.forEach((p: any) => {
     playerMap[p.id] = p;
@@ -1634,7 +1645,7 @@ export function recalculateAndSyncDatabase(): void {
     if (leagueKey === "hazfi-cup") {
       eligiblePlayers = db.players.filter((p: any) => {
         const cStats = p.cupStats || {};
-        return (cStats.goals > 0 || cStats.assists > 0 || cStats.cleanSheets > 0);
+        return (cStats.goals > 0 || cStats.assists > 0 || cStats.cleanSheets > 0 || Number(cStats.ratingCount) > 0);
       });
     } else {
       eligiblePlayers = db.players.filter((p: any) => hasActiveTeam(p) && normalizeLeagueKey(getTeamLeague(p.teamId, p.teamName)) === leagueKey);
@@ -1686,24 +1697,57 @@ export function recalculateAndSyncDatabase(): void {
         cleanSheets: item.cleanSheets
       }));
 
-    // Average-rating rank requires a minimum sample (5 rated games):
-    // a single 9.0 in 1-2 games must not top the season board.
+    // Average-rating rank: a player must have played at least two thirds of
+    // their team's recorded matches in the same season + league/group and own
+    // at least one valid rating (shared rule in shared/ratingEligibility.ts).
+    // matches = appearances; ratedGames = number of rated appearances.
     const ratings = [...eligiblePlayers]
       .map((p: any) => {
         const cup = leagueKey === "hazfi-cup";
-        const rating = cup ? (p.cupStats?.averageRating ?? null) : (p.leagueStats?.averageRating ?? null);
-        const ratedGames = cup ? (p.cupStats?.ratingCount || 0) : (p.leagueStats?.ratingCount || 0);
-        return { p, rating, ratedGames };
+        const split = cup ? (p.cupStats || {}) : (p.leagueStats || {});
+        const ratingCount = Number(split.ratingCount) || 0;
+        const ratingSum = Number(split.ratingSum);
+        const rawRating = Number.isFinite(ratingSum)
+          ? ratingAverage(ratingSum, ratingCount)
+          : null;
+        const fallbackRating =
+          rawRating == null && split.averageRating != null && Number(split.averageRating) > 0
+            ? Number(split.averageRating)
+            : null;
+        const effective = rawRating ?? fallbackRating;
+        const team = resolveTeam(db.teams, p.teamId || p.teamName);
+        return {
+          p,
+          rating: effective != null && effective > 0 ? parseFloat(effective.toFixed(1)) : null,
+          appearances: Number(split.matches) || 0,
+          ratingCount,
+          recordedTeamMatches: recordedMatchesForTeam(
+            recordedTeamMatchCounts,
+            team,
+            currentSeasonId,
+            cup ? "cup" : "league"
+          ),
+        };
       })
-      .filter((item: any) => item.rating != null && item.rating > 0 && item.ratedGames >= 5)
-      .sort((a: any, b: any) => b.rating - a.rating)
+      .filter(
+        (item: any) =>
+          item.rating != null &&
+          item.rating > 0 &&
+          isRatingEligible({
+            appearances: item.appearances,
+            ratingCount: item.ratingCount,
+            recordedTeamMatches: item.recordedTeamMatches,
+          })
+      )
+      .sort((a: any, b: any) => b.rating - a.rating || b.ratingCount - a.ratingCount)
       .map((item: any, idx: number) => ({
         rank: idx + 1,
         id: item.p.id,
         name: item.p.name,
         team: item.p.teamName,
         rating: item.rating,
-        matches: item.ratedGames
+        matches: item.appearances,
+        ratedGames: item.ratingCount,
       }));
 
     db.stats[leagueKey] = { scorers, assists, cleansheets, ratings };
@@ -1856,9 +1900,17 @@ export function recalculateAndSyncDatabase(): void {
       goalsAgainst: b.goalsAgainst,
       points: b.points + (isCurrentSeason ? adjustment : 0),
       rank: null,
+      // Recorded-match denominators for the two-thirds rating rule (additive;
+      // derived in memory, never written to a new DB column).
+      recordedPlayed: recordedMatchesForTeam(recordedTeamMatchCounts, teamRow, b.seasonId, "league"),
+      recordedCupPlayed: recordedMatchesForTeam(recordedTeamMatchCounts, teamRow, b.seasonId, "cup"),
       createdAt: tssCreatedAt.get(id) || nowIso
     };
   });
+
+  // Cheap derived map (also carried by /api/data lite) so the client rating
+  // fallback can enforce the same two-thirds rule without match lineups.
+  (db as any).recordedTeamMatches = recordedTeamMatchCounts;
 
   logMessage("info", "database", "هماهنگ‌سازی بازگشتی با موفقیت تمام شد و تمام جداول بروز شدند.");
 }

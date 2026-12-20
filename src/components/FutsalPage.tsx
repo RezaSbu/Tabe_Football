@@ -306,7 +306,8 @@ export default function FutsalPage({
           }))
       : [];
 
-  // Top Players by Average Rating
+  // Top Players by Average Rating — the server rating board already applies
+  // the shared two-thirds eligibility rule; no ungated averageRating fallback.
   const futsalTopRatings = futsalStatsTable && futsalStatsTable.ratings && futsalStatsTable.ratings.length > 0
     ? futsalStatsTable.ratings.slice(0, 5).map((p: any) => {
         const matchingPlayer = players.find(x => x.name === p.name || x.name?.includes(p.name));
@@ -317,12 +318,7 @@ export default function FutsalPage({
           averageRating: p.rating
         };
       })
-    : isCurrentSeason
-      ? [...futsalPlayers]
-          .filter(p => p.averageRating != null && p.averageRating > 0)
-          .sort((a, b) => (b.averageRating || 0) - (a.averageRating || 0))
-          .slice(0, 5)
-      : [];
+    : [];
 
   return (
     <div className="space-y-6 animate-in fade-in" dir="rtl">

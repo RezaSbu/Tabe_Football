@@ -1,14 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
-  MIN_MATCHES_FOR_POSITION_LIST,
   POSITION_GROUPS,
   POSITION_LIST_SIZE,
   buildPositionLeaders,
   positionGroupOf,
 } from "../positionLeaders";
 
-// Position lists must never crown a player on one good cameo: the min-3
-// matches gate and the role bucketing are the whole point of this module.
+// Rating eligibility (at least two thirds of the team's recorded matches) is
+// enforced upstream in shared/ratingEligibility before candidates reach this
+// module; the role bucketing and ranking are pinned here.
 
 const player = (over: Partial<any>) => ({
   id: "p",
@@ -64,17 +64,29 @@ describe("positionGroupOf", () => {
 });
 
 describe("buildPositionLeaders", () => {
-  it("drops players below the minimum matches gate", () => {
+  it("does not impose a fixed local matches threshold by default", () => {
     const groups = buildPositionLeaders([
-      player({ id: "a", name: "ذخیره", position: "مهاجم", rating: 9.5, matches: MIN_MATCHES_FOR_POSITION_LIST - 1 }),
-      player({ id: "b", name: "ثابت", position: "مهاجم", rating: 7.2, matches: MIN_MATCHES_FOR_POSITION_LIST }),
+      player({ id: "a", name: "ذخیره", position: "مهاجم", rating: 9.5, matches: 2 }),
+      player({ id: "b", name: "ثابت", position: "مهاجم", rating: 7.2, matches: 12 }),
     ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].players.map((p) => p.id)).toEqual(["a", "b"]);
+  });
+
+  it("honours an explicit minMatches floor when a caller passes one", () => {
+    const groups = buildPositionLeaders(
+      [
+        player({ id: "a", name: "ذخیره", position: "مهاجم", rating: 9.5, matches: 2 }),
+        player({ id: "b", name: "ثابت", position: "مهاجم", rating: 7.2, matches: 3 }),
+      ],
+      { minMatches: 3 }
+    );
     expect(groups).toHaveLength(1);
     expect(groups[0].players.map((p) => p.id)).toEqual(["b"]);
   });
 
-  it("includes players exactly at the gate", () => {
-    const groups = buildPositionLeaders([player({ id: "edge", position: "دروازه‌بان", matches: 3 })]);
+  it("includes players with a usable rating and role regardless of matches", () => {
+    const groups = buildPositionLeaders([player({ id: "edge", position: "دروازه‌بان", matches: 1 })]);
     expect(groups[0].players[0].id).toBe("edge");
   });
 
@@ -139,6 +151,6 @@ describe("buildPositionLeaders", () => {
 
   it("returns nothing when no candidate qualifies", () => {
     expect(buildPositionLeaders([])).toEqual([]);
-    expect(buildPositionLeaders([player({ matches: 1 })])).toEqual([]);
+    expect(buildPositionLeaders([player({ rating: 0 })])).toEqual([]);
   });
 });

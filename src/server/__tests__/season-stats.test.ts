@@ -137,6 +137,14 @@ describe("recalculateAndSyncDatabase — per-season aggregates", () => {
     expect(t1[0].played).toBe(1);
     expect(t1[0].won).toBe(1);
     expect(t1[0].points).toBe(3);
+    // Recorded-match denominators (finished non-auto matches whose team side
+    // has lineup data), stored only in memory as additive fields.
+    expect(t1[0].recordedPlayed).toBe(2); // m1 + m3 league lineups
+    expect(t1[0].recordedCupPlayed).toBe(1); // m2 home lineup
+    const t2 = db.teamSeasonStats.filter((r: any) => r.teamId === "t2");
+    expect(t2[0].recordedPlayed).toBe(1); // m1 away lineup only
+    expect(t2[0].recordedCupPlayed).toBe(0); // m2 away lineup empty
+    expect(db.recordedTeamMatches).toBeTruthy();
     // Reconciles with the displayed all-time league numbers.
     const t1obj = db.teams.find((t: any) => t.id === "t1");
     expect(t1[0].played).toBe(t1obj.stats.played);
@@ -162,5 +170,72 @@ describe("recalculateAndSyncDatabase — per-season aggregates", () => {
     for (const h of p2.ratingsHistory) {
       expect(h.seasonId).toBe("season-1405");
     }
+  });
+});
+
+describe("recalculateAndSyncDatabase — two-thirds rating eligibility", () => {
+  function ratedLineup(id: string, name: string, rating: number) {
+    return { id, name, rating };
+  }
+
+  function ratingFixture() {
+    const base = fixture();
+    return {
+      ...base,
+      teams: [
+        { id: "t1", name: "تیم الف", divisionKey: "pro-league", stats: {} },
+        { id: "t2", name: "تیم ب", divisionKey: "pro-league", stats: {} },
+      ],
+      coaches: [],
+      players: [
+        { id: "a", name: "بازیکن الف", teamId: "t1", teamName: "تیم الف", position: "مهاجم" },
+        { id: "b", name: "بازیکن ب", teamId: "t1", teamName: "تیم الف", position: "مهاجم" },
+        { id: "c", name: "بازیکن ج", teamId: "t1", teamName: "تیم الف", position: "هافبک" },
+      ],
+      matches: [1, 2, 3].map((n) => ({
+        id: `r${n}`,
+        status: "finished",
+        league: "pro-league",
+        sport: "football",
+        date: `1405-01-1${n}`,
+        time: "17:00",
+        teamHome: "تیم الف",
+        teamAway: "تیم ب",
+        teamHomeId: "t1",
+        teamAwayId: "t2",
+        scoreHome: 0,
+        scoreAway: 0,
+        season: "1405",
+        seasonId: "season-1405",
+        lineups: {
+          home:
+            n === 3
+              ? [ratedLineup("a", "بازیکن الف", 8), ratedLineup("b", "بازیکن ب", 9.5)]
+              : [ratedLineup("a", "بازیکن الف", 8), ratedLineup("c", "بازیکن ج", 7)],
+          away: [],
+        },
+        events: [],
+      })),
+    };
+  }
+
+  it("ranks only players appearing in at least two thirds of recorded team matches", () => {
+    setDb(ratingFixture() as any);
+    recalculateAndSyncDatabase();
+    const db = loadDB() as any;
+    const ratings = db.stats["pro-league"].ratings;
+    // 3 recorded team matches -> required ceil(6/3) = 2 appearances.
+    // a: 3 apps avg 8.0; b: 1 app (9.5) excluded; c: 2 apps avg 7.0.
+    expect(ratings.map((r: any) => r.id)).toEqual(["a", "c"]);
+    expect(ratings[0]).toMatchObject({ rating: 8, matches: 3, ratedGames: 3 });
+    expect(ratings[1]).toMatchObject({ rating: 7, matches: 2, ratedGames: 2 });
+    expect(ratings.some((r: any) => r.id === "b")).toBe(false);
+  });
+
+  it("leaves the cup board empty when no cup match has recorded lineups", () => {
+    setDb(ratingFixture() as any);
+    recalculateAndSyncDatabase();
+    const db = loadDB() as any;
+    expect(db.stats["hazfi-cup"].ratings).toEqual([]);
   });
 });

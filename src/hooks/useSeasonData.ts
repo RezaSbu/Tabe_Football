@@ -8,11 +8,11 @@ import { useState, useEffect } from "react";
 let seasonsCache: any[] | null = null;
 let seasonsInflight: Promise<any[]> | null = null;
 const rowsCache = new Map<string, { teamRows: any[]; playerRows: any[] }>();
-// Career view needs every season's player rows at once (one request, then
-// cached). Fetched lazily: visitors who stay on the current season never pay
-// for it.
-let careerPlayerRowsCache: any[] | null = null;
-let careerPlayerRowsInflight: Promise<any[]> | null = null;
+// Career view needs every season's player + team rows at once (two requests,
+// then cached). Fetched lazily: visitors who stay on the current season never
+// pay for it. Team rows carry the per-season recorded-match denominators.
+let careerRowsCache: { playerRows: any[]; teamRows: any[] } | null = null;
+let careerRowsInflight: Promise<{ playerRows: any[]; teamRows: any[] }> | null = null;
 
 export function fetchSeasonsList(): Promise<any[]> {
   if (seasonsCache) return Promise.resolve(seasonsCache);
@@ -93,46 +93,54 @@ export function useSeasonData(seasonId: string | null | undefined) {
 }
 
 /**
- * Every season's player-stat rows, used only by the "career" view of the
- * per-position boards. The request is made once and cached at module level;
- * the hook is inert unless `enabled` is true.
+ * Every season's player-stat and team-stat rows, used only by the "career"
+ * view of the stats/position boards. Requests are made once and cached at
+ * module level; the hook is inert unless `enabled` is true.
  */
 export function useCareerPlayerRows(enabled: boolean) {
-  const [rows, setRows] = useState<any[]>(careerPlayerRowsCache || []);
+  const [data, setData] = useState<{ playerRows: any[]; teamRows: any[] }>(
+    () => careerRowsCache || { playerRows: [], teamRows: [] }
+  );
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!enabled) return;
-    if (careerPlayerRowsCache) {
-      setRows(careerPlayerRowsCache);
+    if (careerRowsCache) {
+      setData(careerRowsCache);
       return;
     }
     let alive = true;
     setLoading(true);
-    if (!careerPlayerRowsInflight) {
-      careerPlayerRowsInflight = fetch("/api/player-season-stats")
-        .then((r) => r.json())
-        .then((d) => {
-          const list: any[] = Array.isArray(d.rows) ? d.rows : [];
-          careerPlayerRowsCache = list;
-          return list;
+    if (!careerRowsInflight) {
+      careerRowsInflight = Promise.all([
+        fetch("/api/player-season-stats").then((r) => r.json()),
+        fetch("/api/team-season-stats").then((r) => r.json()),
+      ])
+        .then(([p, t]) => {
+          const entry = {
+            playerRows: Array.isArray(p.rows) ? p.rows : [],
+            teamRows: Array.isArray(t.rows) ? t.rows : [],
+          };
+          careerRowsCache = entry;
+          return entry;
         })
         .catch(() => {
-          careerPlayerRowsCache = [];
-          return [] as any[];
+          const empty = { playerRows: [], teamRows: [] };
+          careerRowsCache = empty;
+          return empty;
         })
         .finally(() => {
-          careerPlayerRowsInflight = null;
+          careerRowsInflight = null;
         });
     }
-    const inflight = careerPlayerRowsInflight;
+    const inflight = careerRowsInflight;
     if (!inflight) {
       setLoading(false);
       return;
     }
-    inflight.then((list) => {
+    inflight.then((entry) => {
       if (alive) {
-        setRows(list);
+        setData(entry);
         setLoading(false);
       }
     });
@@ -141,5 +149,5 @@ export function useCareerPlayerRows(enabled: boolean) {
     };
   }, [enabled]);
 
-  return { rows, loading };
+  return { rows: data.playerRows, teamRows: data.teamRows, loading };
 }

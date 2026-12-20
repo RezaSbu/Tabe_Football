@@ -1,10 +1,6 @@
 import React, { useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronUp, Info, Star } from "lucide-react";
-import {
-  MIN_MATCHES_FOR_POSITION_LIST,
-  POSITION_LIST_SIZE,
-  PositionLeaderGroup,
-} from "../shared/positionLeaders";
+import { POSITION_LIST_SIZE, PositionLeaderGroup } from "../shared/positionLeaders";
 import { formatStatNumber } from "../utils";
 
 /**
@@ -13,9 +9,10 @@ import { formatStatNumber } from "../utils";
  * page and inside every league's individual-stats tab; it deliberately does NOT
  * live in the home stats widget, which stays a quick season-overview surface.
  *
- * Every row comes from buildPositionLeaders(), so the min-3-matches gate and
- * the role bucketing are enforced in one place. Each board shows the top five
- * and expands inline — no separate page, no navigation away.
+ * Every row comes from buildPositionLeaders(), with candidates already gated by
+ * the shared two-thirds rating rule and the role bucketing enforced in one
+ * place. Each board shows the top five and expands inline — no separate page,
+ * no navigation away.
  */
 interface PositionLeadersProps {
   groups: PositionLeaderGroup[];
@@ -141,7 +138,7 @@ export default function PositionLeaders({
         </h3>
         <p className="flex items-center gap-1.5 text-[10px] font-bold text-gray-500">
           <Info className="h-3 w-3" />
-          فقط بازیکنان با حداقل {formatStatNumber(MIN_MATCHES_FOR_POSITION_LIST)} بازی — بر اساس میانگین نمره
+          فقط بازیکنان با حداقل دو سوم بازی‌های ثبت‌شدهٔ تیم — بر اساس میانگین نمره
         </p>
       </div>
 

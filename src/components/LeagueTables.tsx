@@ -355,33 +355,6 @@ export default function LeagueTables({
   // same 20-per-page boundaries as the /news archive.
 
   // Calculate league players and stats dynamically.
-  // Membership comes from the team record's divisionKey (promotion-safe);
-  // the old hardcoded name allowlists went stale on every promotion.
-  const isPlayerInLeague = (player: PlayerItem) => {
-    if (leagueKey === "pro-league") {
-      return standings["pro-league"]?.some(row => row.team === player.teamName) ||
-        resolveTeamLeagueWithFallback(teams, (player as any).teamId, player.teamName) === "pro-league";
-    }
-    if (leagueKey === "league-1") {
-      return standings["league-1"]?.some(row => row.team === player.teamName) ||
-        resolveTeamLeagueWithFallback(teams, (player as any).teamId, player.teamName) === "league-1";
-    }
-    if (leagueKey === "league-2") {
-      return (
-        standings["league-2-group-a"]?.some(row => row.team === player.teamName) ||
-        standings["league-2-group-b"]?.some(row => row.team === player.teamName) ||
-        normalizeLeagueKey(resolveTeamLeagueWithFallback(teams, (player as any).teamId, player.teamName)) === "league-2"
-      );
-    }
-    if (leagueKey === "hazfi-cup") {
-      // In cup, any player can be in league representation
-      return true;
-    }
-    return false;
-  };
-
-  const leaguePlayers = players.filter(isPlayerInLeague);
-
   const getActiveStats = (): StatsData => {
     const defaultStats = { scorers: [], assists: [], cleansheets: [], ratings: [] };
     return stats[leagueKey] || defaultStats;
@@ -396,7 +369,7 @@ export default function LeagueTables({
   const split = useCup ? "cupStats" : "leagueStats";
   const wantLeague = useCup ? null : normalizeLeagueKey(leagueKey);
   const seasonAggregates: AggregatedPlayer[] | null = seasonReady
-    ? aggregateSeasonRows({ rows: playerRows, players, teams, split, wantLeague })
+    ? aggregateSeasonRows({ rows: playerRows, players, teams, split, wantLeague, teamRows })
     : null;
 
   const buildSeasonLeaders = (aggregates: AggregatedPlayer[]): StatsData => {
@@ -417,19 +390,26 @@ export default function LeagueTables({
       (row) => ({ cleanSheets: row.cleanSheets })
     );
     const ratings = aggregates
-      .filter((row) => row.ratingCount > 0)
-      .map((row) => ({ ...row, rating: parseFloat((row.ratingSum / row.ratingCount).toFixed(1)) }))
+      .filter((row) => row.ratingEligible && row.ratingCount > 0)
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        team: row.team,
+        rating: parseFloat((row.ratingSum / row.ratingCount).toFixed(1)),
+        matches: row.matches,
+        ratedGames: row.ratingCount,
+      }))
       .filter((row) => row.rating > 0)
-      .sort((a, b) => b.rating - a.rating)
-      .map((row, index) => ({ rank: index + 1, name: row.name, team: row.team, rating: row.rating }));
+      .sort((a, b) => b.rating - a.rating || b.ratedGames - a.ratedGames)
+      .map((row, index) => ({ ...row, rank: index + 1 }));
     return { scorers, assists, cleansheets, ratings } as StatsData;
   };
 
   const leagueStats = seasonAggregates ? buildSeasonLeaders(seasonAggregates) : getActiveStats();
 
   // Per-position boards for this league. Season view reuses the aggregates
-  // built above; the fallback reads the server rating leaderboard (its
-  // min-5-rated-games rule already satisfies the gate) and attaches roles.
+  // built above; the fallback reads the server rating leaderboard (which
+  // already applies the shared two-thirds rule) and attaches roles.
   const positionLeaderCandidates: PositionCandidate[] = seasonAggregates
     ? toPositionCandidates(seasonAggregates)
     : (leagueStats.ratings || []).map((r: any) => {
@@ -446,27 +426,21 @@ export default function LeagueTables({
       });
   const positionLeaders = buildPositionLeaders(positionLeaderCandidates);
 
-  // Top players by average Sofascore rating - preferentially read from stats database table
-  const topSofaPlayers = leagueStats.ratings && leagueStats.ratings.length > 0
-    ? [...leagueStats.ratings]
-        .sort((a: any, b: any) => {
-          const valA = a.rating !== undefined ? a.rating : (a.averageRating || 0);
-          const valB = b.rating !== undefined ? b.rating : (b.averageRating || 0);
-          return Number(valB || 0) - Number(valA || 0);
-        })
-        .slice(0, 5).map((p: any) => {
-          const matchingPlayer = players.find(x => x.name === p.name || x.name?.includes(p.name));
-          return {
-            id: matchingPlayer?.id || `${leagueKey}-rating-${p.name}`,
-            name: p.name,
-            teamName: p.team,
-            averageRating: p.rating !== undefined ? p.rating : p.averageRating
-          };
-        })
-    : [...leaguePlayers]
-        .filter(p => p.averageRating != null && p.averageRating > 0)
-        .sort((a, b) => (b.averageRating || 0) - (a.averageRating || 0))
-        .slice(0, 5);
+  // Top players by average rating — always read from the gated ratings board
+  // (season aggregates when loaded, server leaderboard otherwise). Both apply
+  // the shared two-thirds rule; no ungated averageRating fallback.
+  const topSofaPlayers = [...((leagueStats.ratings || []) as any[])]
+    .sort((a: any, b: any) => Number(b.rating || 0) - Number(a.rating || 0))
+    .slice(0, 5)
+    .map((p: any) => {
+      const matchingPlayer = players.find(x => x.name === p.name || x.name?.includes(p.name));
+      return {
+        id: p.id || matchingPlayer?.id || `${leagueKey}-rating-${p.name}`,
+        name: p.name,
+        teamName: p.team,
+        averageRating: p.rating
+      };
+    });
 
   return (
     <div className="space-y-6 animate-in fade-in" dir="rtl" id={`league-page-${leagueKey}`}>

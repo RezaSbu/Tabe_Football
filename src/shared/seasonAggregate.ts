@@ -1,5 +1,10 @@
 import { PositionCandidate } from "./positionLeaders";
 import { normalizeLeagueKey, resolveTeam, resolveTeamLeagueWithFallback } from "./teamMatch";
+import {
+  isRatingEligible,
+  normalizeSeasonIdValue,
+  ratingAverage,
+} from "./ratingEligibility";
 
 /**
  * Aggregates raw player-season-stat rows into per-player totals for one scope
@@ -9,6 +14,12 @@ import { normalizeLeagueKey, resolveTeam, resolveTeamLeagueWithFallback } from "
  * to a league through their CURRENT club, while only the numbers are scoped by
  * the rows passed in. That way a mid-season transfer never splits a player into
  * two leaderboard rows.
+ *
+ * Rating numbers additionally follow the shared two-thirds rule
+ * (shared/ratingEligibility): each season is checked against that season's
+ * recorded-team-match denominator for the player's current club, and only
+ * qualified seasons contribute ratingSum/ratingCount. Goals/assists/clean
+ * sheets and appearances stay ungated so scoring boards keep every row.
  *
  * Shared by the stats page and the league tables so the two surfaces can never
  * disagree about who qualifies or which club is displayed.
@@ -21,6 +32,12 @@ export interface SeasonAggregateOptions {
   split: "leagueStats" | "cupStats";
   /** Normalized league key, or null for cup scope (no league filter). */
   wantLeague: string | null;
+  /**
+   * Per-team-season rows from /api/team-season-stats, carrying the
+   * recordedPlayed / recordedCupPlayed denominators. Missing => no team has a
+   * recorded-match denominator, so nobody qualifies for rating boards.
+   */
+  teamRows?: any[];
 }
 
 export interface AggregatedPlayer {
@@ -31,9 +48,54 @@ export interface AggregatedPlayer {
   goals: number;
   assists: number;
   cleanSheets: number;
+  /** Rating sum/count from seasons that passed the two-thirds rule. */
+  ratingSum: number;
+  ratingCount: number;
+  /** Appearances (split.matches) across every row in scope. */
+  matches: number;
+  /** True when at least one season qualified with a positive rating sample. */
+  ratingEligible: boolean;
+  /** Recorded team matches used as denominator (sum of qualified seasons). */
+  recordedTeamMatches: number;
+}
+
+interface SeasonSplitTotals {
+  goals: number;
+  assists: number;
+  cleanSheets: number;
   ratingSum: number;
   ratingCount: number;
   matches: number;
+}
+
+function emptyTotals(): SeasonSplitTotals {
+  return { goals: 0, assists: 0, cleanSheets: 0, ratingSum: 0, ratingCount: 0, matches: 0 };
+}
+
+function rowSeasonKey(row: any): string {
+  return normalizeSeasonIdValue(row?.seasonId ?? row?.season_id ?? row?.season) || "unknown";
+}
+
+function recordedForClub(
+  teamRows: any[] | undefined,
+  club: any,
+  seasonKey: string,
+  split: "leagueStats" | "cupStats"
+): number {
+  if (!club || club.id == null) return 0;
+  const clubId = String(club.id);
+  for (const row of Array.isArray(teamRows) ? teamRows : []) {
+    if (!row) continue;
+    const teamId = String(row.teamId ?? row.team_id ?? "");
+    if (teamId !== clubId) continue;
+    const rowSeason = normalizeSeasonIdValue(row.seasonId ?? row.season_id ?? row.season);
+    if (seasonKey !== "unknown" && rowSeason !== seasonKey) continue;
+    if (split === "cupStats") {
+      return Number(row.recordedCupPlayed ?? row.recorded_cup_played ?? 0) || 0;
+    }
+    return Number(row.recordedPlayed ?? row.recorded_played ?? 0) || 0;
+  }
+  return 0;
 }
 
 export function aggregateSeasonRows({
@@ -42,6 +104,7 @@ export function aggregateSeasonRows({
   teams,
   split,
   wantLeague,
+  teamRows,
 }: SeasonAggregateOptions): AggregatedPlayer[] {
   const useCup = wantLeague == null;
   const pById = new Map<string, any>();
@@ -58,7 +121,10 @@ export function aggregateSeasonRows({
     return resolveTeam(teams, p.teamId || p.teamName) || null;
   };
 
-  const byId = new Map<string, AggregatedPlayer>();
+  // playerId -> seasonKey -> totals. Keeping rows that only carry appearances
+  // is required: appearances are the numerator of the two-thirds rule even
+  // when that particular club row has no goals/ratings.
+  const seasonsByPlayer = new Map<string, Map<string, SeasonSplitTotals>>();
   for (const row of rows || []) {
     if (!row || row.playerId == null) continue;
     const stats = row[split] || {};
@@ -68,47 +134,81 @@ export function aggregateSeasonRows({
     const ratingSum = Number(stats.ratingSum) || 0;
     const ratingCount = Number(stats.ratingCount) || 0;
     const matches = Number(stats.matches) || 0;
-    if (!useCup && goals === 0 && assists === 0 && cleanSheets === 0 && ratingCount === 0) continue;
-    if (useCup && goals === 0 && assists === 0 && cleanSheets === 0) continue;
+    if (goals === 0 && assists === 0 && cleanSheets === 0 && ratingCount === 0 && matches === 0) {
+      continue;
+    }
 
     const key = String(row.playerId);
-    let aggregate = byId.get(key);
-    if (!aggregate) {
-      const player = pById.get(key);
-      aggregate = {
-        id: key,
-        name: player?.name || "",
-        team: "",
-        position: player?.position || "",
-        goals: 0,
-        assists: 0,
-        cleanSheets: 0,
-        ratingSum: 0,
-        ratingCount: 0,
-        matches: 0,
-      };
-      byId.set(key, aggregate);
+    let seasonMap = seasonsByPlayer.get(key);
+    if (!seasonMap) {
+      seasonMap = new Map<string, SeasonSplitTotals>();
+      seasonsByPlayer.set(key, seasonMap);
     }
-    aggregate.goals += goals;
-    aggregate.assists += assists;
-    aggregate.cleanSheets += cleanSheets;
-    aggregate.ratingSum += ratingSum;
-    aggregate.ratingCount += ratingCount;
-    aggregate.matches += matches;
+    const seasonKey = rowSeasonKey(row);
+    let totals = seasonMap.get(seasonKey);
+    if (!totals) {
+      totals = emptyTotals();
+      seasonMap.set(seasonKey, totals);
+    }
+    totals.goals += goals;
+    totals.assists += assists;
+    totals.cleanSheets += cleanSheets;
+    totals.ratingSum += ratingSum;
+    totals.ratingCount += ratingCount;
+    totals.matches += matches;
   }
 
   const output: AggregatedPlayer[] = [];
-  for (const aggregate of byId.values()) {
-    const club = currentClubOf(aggregate.id);
-    if (useCup) {
-      if (aggregate.goals === 0 && aggregate.assists === 0 && aggregate.cleanSheets === 0) continue;
-    } else {
+  for (const [pid, seasonMap] of seasonsByPlayer.entries()) {
+    const player = pById.get(pid);
+    const club = currentClubOf(pid);
+
+    if (!useCup) {
       // Current club decides the league: players without a club never appear.
       if (!club) continue;
       if (normalizeLeagueKey(resolveTeamLeagueWithFallback(teams, club.id, club.name)) !== wantLeague) continue;
-      if (aggregate.goals === 0 && aggregate.assists === 0 && aggregate.cleanSheets === 0 && aggregate.ratingCount === 0) continue;
     }
-    const player = pById.get(aggregate.id);
+
+    const aggregate: AggregatedPlayer = {
+      id: pid,
+      name: player?.name || "",
+      team: "",
+      position: player?.position || "",
+      goals: 0,
+      assists: 0,
+      cleanSheets: 0,
+      ratingSum: 0,
+      ratingCount: 0,
+      matches: 0,
+      ratingEligible: false,
+      recordedTeamMatches: 0,
+    };
+
+    for (const [seasonKey, totals] of seasonMap.entries()) {
+      aggregate.goals += totals.goals;
+      aggregate.assists += totals.assists;
+      aggregate.cleanSheets += totals.cleanSheets;
+      aggregate.matches += totals.matches;
+
+      const recorded = recordedForClub(teamRows, club, seasonKey, split);
+      const eligible = isRatingEligible({
+        appearances: totals.matches,
+        ratingCount: totals.ratingCount,
+        recordedTeamMatches: recorded,
+      });
+      if (eligible) {
+        aggregate.ratingSum += totals.ratingSum;
+        aggregate.ratingCount += totals.ratingCount;
+        aggregate.recordedTeamMatches += recorded;
+        if (totals.ratingCount > 0 && ratingAverage(totals.ratingSum, totals.ratingCount) != null) {
+          aggregate.ratingEligible = true;
+        }
+      }
+    }
+
+    if (aggregate.goals === 0 && aggregate.assists === 0 && aggregate.cleanSheets === 0 && aggregate.ratingCount === 0) {
+      continue;
+    }
     aggregate.team = club ? club.name : player?.teamName || "";
     output.push(aggregate);
   }
@@ -116,12 +216,14 @@ export function aggregateSeasonRows({
 }
 
 export function toPositionCandidates(rows: AggregatedPlayer[]): PositionCandidate[] {
-  return (rows || []).map((row) => ({
-    id: row.id,
-    name: row.name,
-    team: row.team,
-    position: row.position,
-    rating: row.ratingCount > 0 ? row.ratingSum / row.ratingCount : 0,
-    matches: row.matches,
-  }));
+  return (rows || [])
+    .filter((row) => row && row.ratingEligible && row.ratingCount > 0)
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      team: row.team,
+      position: row.position,
+      rating: row.ratingCount > 0 ? row.ratingSum / row.ratingCount : 0,
+      matches: row.matches,
+    }));
 }

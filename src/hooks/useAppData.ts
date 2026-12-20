@@ -121,7 +121,8 @@ export function useAppData() {
       loadedTeams,
       loadedPlayers,
       data.standings || {},
-      data.stats || {}
+      data.stats || {},
+      data.recordedTeamMatches || null
     );
   };
 
