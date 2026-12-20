@@ -32,6 +32,7 @@ import { registerMovementRoutes } from "./routes/movements";
 import { registerLifecycleRoutes } from "./routes/lifecycle";
 import { registerSitemapRoutes } from "./routes/sitemap";
 import { registerLlmsRoutes } from "./routes/llms";
+import { registerTotwRoutes } from "./routes/totw";
 
 logMessage("info", "general", "پورتال فوتبال 360 در حال راه‌اندازی است...");
 
@@ -85,6 +86,7 @@ registerMovementRoutes(app);
 registerLifecycleRoutes(app);
 registerSitemapRoutes(app);
 registerLlmsRoutes(app);
+registerTotwRoutes(app);
 
 // SEO (faza1): archived tab URLs are permanently gone. Answer 410 here — before the
 // SPA fallback — instead of serving index.html and JS-bouncing to / (soft-404).

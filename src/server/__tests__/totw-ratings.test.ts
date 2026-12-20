@@ -16,35 +16,44 @@ describe("totwRatings.weekNumberOf", () => {
 
 describe("totwRatings.buildWeekRatings", () => {
   const matches = [
-    { id: "m1", league: "pro-league", week: "هفته 6", lineups: lineup([{ id: "p1", rating: 8.5 }, { id: "p2", rating: "7" }]) },
-    { id: "m2", league: "pro-league", week: "هفته 6", lineups: lineup([{ id: "p1", rating: 9 }]) },
-    { id: "m3", league: "pro-league", week: "هفته 5", lineups: lineup([{ id: "p1", rating: 5 }]) },
-    { id: "m4", league: "league-1", week: "هفته 6", lineups: lineup([{ id: "p1", rating: 4 }]) },
-    { id: "m5", league: "league-2", group: "b", week: "هفته 6", lineups: lineup([{ id: "p9", rating: 7.5 }]) },
-    { id: "m6", league: "league-2", group: "a", week: "هفته 6", lineups: lineup([{ id: "p9", rating: 6 }]) },
+    { id: "m1", league: "pro-league", seasonId: "season-1405", week: "هفته 6", lineups: lineup([{ id: "p1", rating: 8.5 }, { id: "p2", rating: "7" }]) },
+    { id: "m2", league: "pro-league", seasonId: "season-1405", week: "هفته 6", lineups: lineup([{ id: "p1", rating: 9 }, { id: "p0", rating: 0 }]) },
+    { id: "m3", league: "pro-league", seasonId: "season-1405", week: "هفته 5", lineups: lineup([{ id: "p1", rating: 5 }]) },
+    { id: "m4", league: "league-1", seasonId: "season-1405", week: "هفته 6", lineups: lineup([{ id: "p1", rating: 4 }]) },
+    { id: "m5", league: "league-2", seasonId: "season-1405", group: "b", week: "هفته 6", lineups: lineup([{ id: "p9", rating: 7.5 }]) },
+    { id: "m6", league: "league-2", seasonId: "season-1405", group: "a", week: "هفته 6", lineups: lineup([{ id: "p9", rating: 6 }]) },
+    { id: "m7", league: "pro-league", seasonId: "season-1404", week: "هفته 6", lineups: lineup([{ id: "p1", rating: 10 }, { id: "p-old", rating: 8 }]) },
+    { id: "m8", league: "pro-league", season: "1404", week: "هفته 6", lineups: lineup([{ id: "p-old2", rating: 7.8 }]) },
   ];
-  it("takes the best rating of the same week+league (string ratings count)", () => {
-    const map = buildWeekRatings(matches, "pro-league", "", 6);
+  it("takes the best valid rating of the same week+league (string ratings count)", () => {
+    const map = buildWeekRatings(matches, "pro-league", "", 6, "season-1405");
     expect(map.get("p1")).toBe(9);
     expect(map.get("p2")).toBe(7);
+    expect(map.has("p0")).toBe(false);
   });
-  it("ignores other weeks and leagues, respects league-2 groups", () => {
-    expect(buildWeekRatings(matches, "pro-league", "", 6).has("p9")).toBe(false);
-    expect(buildWeekRatings(matches, "league-2", "a", 6).get("p9")).toBe(6);
-    expect(buildWeekRatings(matches, "league-2", "b", 6).get("p9")).toBe(7.5);
+  it("ignores other weeks, leagues, and seasons, and respects league-2 groups", () => {
+    expect(buildWeekRatings(matches, "pro-league", "", 6, "season-1405").has("p9")).toBe(false);
+    expect(buildWeekRatings(matches, "pro-league", "", 6, "season-1405").has("p-old")).toBe(false);
+    expect(buildWeekRatings(matches, "pro-league", "", 6, "season-1405").has("p-old2")).toBe(false);
+    expect(buildWeekRatings(matches, "pro-league", "", 6, "season-1404").get("p1")).toBe(10);
+    // Legacy rows carry the bare season tag "1404"; normalizeSeasonId unifies both shapes.
+    expect(buildWeekRatings(matches, "pro-league", "", 6, "1404").get("p-old2")).toBe(7.8);
+    expect(buildWeekRatings(matches, "league-2", "a", 6, "season-1405").get("p9")).toBe(6);
+    expect(buildWeekRatings(matches, "league-2", "b", 6, "season-1405").get("p9")).toBe(7.5);
   });
   it("empty week returns empty map", () => {
-    expect(buildWeekRatings(matches, "pro-league", "", 0).size).toBe(0);
+    expect(buildWeekRatings(matches, "pro-league", "", 0, "season-1405").size).toBe(0);
   });
 });
 
 describe("totwRatings.resolveTotwRating", () => {
-  const week = new Map([["p1", 8.5]]);
-  it("prefers week-match rating, then live, then stored", () => {
-    expect(resolveTotwRating(week, "p1", 9.5, 8)).toBe(8.5);
-    expect(resolveTotwRating(week, "p2", 9.5, 8)).toBe(9.5);
-    expect(resolveTotwRating(week, "p3", null, 8)).toBe(8);
-    expect(resolveTotwRating(week, "p4", null, null)).toBeNull();
+  const week = new Map<string, number>([["p1", 8.5], ["p-zero", 0]]);
+  it("returns only a real week rating; never a live/stored placeholder", () => {
+    expect(resolveTotwRating(week, "p1")).toBe(8.5);
+    expect(resolveTotwRating(week, "p-missing")).toBeNull();
+    expect(resolveTotwRating(week, "p-zero")).toBeNull();
+    expect(resolveTotwRating(week, null)).toBeNull();
+    expect(resolveTotwRating(null, "p1")).toBeNull();
   });
 });
 

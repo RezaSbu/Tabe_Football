@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { SelectedCombination, SelectedCombinationPlayer } from "../types";
 import { formatStatNumber, getSafeImageUrl } from "../utils";
-import { buildWeekRatings, resolveTotwRating } from "../shared/totwRatings";
+import { resolveTotwRating } from "../shared/totwRatings";
+import { useTotwWeekRatings } from "../hooks/useTotwWeekRatings";
 import { Award, Calendar, Layers, Star, Shield, HelpCircle, Trophy } from "lucide-react";
-import { CURRENT_SEASON_KEY, filterBySeason, groupBySeason, seasonLabelOf } from "../shared/totwSeasons";
+import { CURRENT_SEASON_KEY, filterBySeason, groupBySeason, normalizeSeasonId, seasonLabelOf } from "../shared/totwSeasons";
 
 interface TeamOfTheWeekWidgetLightProps {
   combinations: SelectedCombination[];
@@ -30,7 +31,7 @@ function matchesTab(c: SelectedCombination, tabKey: string) {
     && (tab.group === "" || (c.group || "a") === tab.group);
 }
 
-export default function TeamOfTheWeekWidgetLight({ combinations = [], currentSeason = "", allPlayers = [], matches = [], onSelectPlayer }: TeamOfTheWeekWidgetLightProps) {
+export default function TeamOfTheWeekWidgetLight({ combinations = [], currentSeason = "", allPlayers = [], onSelectPlayer }: TeamOfTheWeekWidgetLightProps) {
   const [selectedLeague, setSelectedLeague] = useState<string>("pro-league");
   const [selectedSeason, setSelectedSeason] = useState<string>(CURRENT_SEASON_KEY);
 
@@ -105,12 +106,32 @@ export default function TeamOfTheWeekWidgetLight({ combinations = [], currentSea
 
   const rawActivePlayers = activeCombination?.players || {};
 
-  // Real ratings from this league-week's matches (auto). Falls back to
-  // live/stored ratings only when the player has no rated lineup entry.
+  const effectiveSeasonId = effectiveSeason === CURRENT_SEASON_KEY
+    ? normalizeSeasonId(currentSeason)
+    : effectiveSeason;
+  const activeTab = tabOf(selectedLeague);
+
+  // Real ratings are entered in match lineups, which the lite bulk payload
+  // strips. Fetch only this season/league/group/week's ratings from the server
+  // and never fall back to stored combo placeholders.
+  const { ratings: fetchedWeekRatings } = useTotwWeekRatings({
+    seasonId: effectiveSeasonId,
+    league: activeTab.leagueKey,
+    group: activeTab.group,
+    week: currentWeek,
+    enabled: !!activeCombination && Object.keys(rawActivePlayers).length > 0,
+  });
+
   const weekRatings = React.useMemo(() => {
-    const tab = tabOf(selectedLeague);
-    return buildWeekRatings(matches, tab.leagueKey, tab.group, currentWeek);
-  }, [matches, selectedLeague, currentWeek]);
+    const map = new Map<string, number>();
+    if (fetchedWeekRatings) {
+      Object.entries(fetchedWeekRatings).forEach(([id, rating]) => {
+        const value = Number(rating);
+        if (id && Number.isFinite(value) && value > 0) map.set(id, value);
+      });
+    }
+    return map;
+  }, [fetchedWeekRatings]);
 
   const activePlayers = React.useMemo(() => {
     if (!rawActivePlayers) return {};
@@ -127,12 +148,12 @@ export default function TeamOfTheWeekWidgetLight({ combinations = [], currentSea
           name: livePlayer.name || player.name,
           image: livePlayer.image || player.image,
           teamName: livePlayer.teamName || player.teamName,
-          rating: resolveTotwRating(weekRatings, player.id, livePlayer.rating, player.rating),
+          rating: resolveTotwRating(weekRatings, player.id),
         };
       } else {
         resolved[posKey] = {
           ...player,
-          rating: resolveTotwRating(weekRatings, player.id, null, player.rating),
+          rating: resolveTotwRating(weekRatings, player.id),
         };
       }
     });
@@ -391,11 +412,12 @@ export default function TeamOfTheWeekWidgetLight({ combinations = [], currentSea
                             <span className="block text-[5.5px] sm:text-[8px] text-emerald-900 font-black truncate max-w-[34px] sm:max-w-[56px] mx-auto scale-95 leading-none">
                               {player.teamName}
                             </span>
-                            {typeof player.rating === "number" && (
-                              <span className="block text-[6px] sm:text-[8px] text-amber-800 font-black font-mono leading-none mt-0.5">
-                                {formatStatNumber(player.rating.toFixed(1))}
-                              </span>
-                            )}
+                            <span
+                              className={`block text-[6px] sm:text-[8px] font-black font-mono leading-none mt-0.5 ${typeof player.rating === "number" ? "text-amber-800" : "text-slate-500"}`}
+                              title={typeof player.rating === "number" ? undefined : "نمره ثبت نشده"}
+                            >
+                              {typeof player.rating === "number" ? formatStatNumber(player.rating.toFixed(1)) : "—"}
+                            </span>
                           </div>
                         </div>
                       </div>
