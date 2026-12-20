@@ -205,7 +205,7 @@ export default function AdminSelectedCombinations({
 
     setActivePickerPosition(null);
     setPlayerSearchQuery("");
-    setPickedPlayerRating(8.0);
+    setPickedPlayerRating(null);
   };
 
   const handleRemovePlayerFromPos = (pos: string) => {
@@ -505,7 +505,7 @@ export default function AdminSelectedCombinations({
                             onClick={() => {
                               setActivePickerPosition(pos.key);
                               setPlayerSearchQuery("");
-                              setPickedPlayerRating(8.0);
+                              setPickedPlayerRating(null);
                             }}
                             className="group flex flex-col items-center gap-1 cursor-pointer"
                           >

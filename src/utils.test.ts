@@ -226,25 +226,49 @@ describe('computeDynamicAppletStats — ratings single source of truth', () => {
     };
   }
 
-  function playerRow(id: string, name: string, teamId: string, team: string, avgRating: number, games: number): any {
+  function playerRow(
+    id: string,
+    name: string,
+    teamId: string,
+    team: string,
+    avgRating: number,
+    games: number,
+    appearances = games
+  ): any {
     return {
       id,
       name,
       teamName: team,
       teamId,
       position: 'مهاجم',
-      leagueStats: { goals: 0, assists: 0, cleanSheets: 0, averageRating: avgRating, ratingCount: games },
+      leagueStats: {
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+        averageRating: avgRating,
+        ratingCount: games,
+        matches: appearances,
+      },
       seasonStats: {},
     };
   }
 
+  // Server-derived denominator map. Only the team-id prefix matters to the
+  // all-time fallback (per-season keys are summed).
+  function recordedMap(counts: Record<string, number>): any {
+    const league: Record<string, number> = {};
+    for (const [teamId, value] of Object.entries(counts)) {
+      league[`${teamId}~season-1405~pro-league~`] = value;
+    }
+    return { league, cup: {} };
+  }
+
   const teams = [team('t-یک', 'یک'), team('t-دو', 'دو')];
 
-  it('prefers the server ratings (min-5 filtered) over a local recompute', () => {
-    // The server leaderboard only ever contains min-5-rated players (players
-    // with 1-4 rated games are excluded server-side). A local recompute without
-    // the min-5 rule WOULD rank a 1-game player first; the pass-through must
-    // never reintroduce such rows. The server array is rating-sorted already.
+  it('prefers the server ratings (two-thirds gated) over a local recompute', () => {
+    // The server leaderboard already applies the two-thirds rule; a local
+    // recompute must never reintroduce excluded rows. The server array is
+    // rating-sorted already.
     const persistedStats = {
       'pro-league': {
         scorers: [],
@@ -276,35 +300,82 @@ describe('computeDynamicAppletStats — ratings single source of truth', () => {
 
   it('recomputes locally only when the server provides no ratings', () => {
     const players = [
-      playerRow('a', 'الف', 't-یک', 'یک', 8.5, 6),
-      playerRow('b', 'ب', 't-دو', 'دو', 7.2, 5),
+      playerRow('a', 'الف', 't-یک', 'یک', 8.5, 6, 6),
+      playerRow('b', 'ب', 't-دو', 'دو', 7.2, 5, 5),
     ];
-    const { processedStats } = computeDynamicAppletStats([], teams, players, {}, {});
+    const { processedStats } = computeDynamicAppletStats(
+      [],
+      teams,
+      players,
+      {},
+      {},
+      recordedMap({ 't-یک': 6, 't-دو': 5 })
+    );
     const ratings = processedStats['pro-league'].ratings;
     expect(ratings).toHaveLength(2);
     expect(ratings[0].name).toBe('الف');
     expect(ratings[1].name).toBe('ب');
     expect(ratings[0].matches).toBe(6);
+    expect(ratings[0].ratedGames).toBe(6);
   });
 
-  it('applies the min-5 gate in the local fallback (1-game wonders stay out)', () => {
-    // Regression: league-1/hazfi leaderboards once ranked a 1-game 9.5 first
-    // whenever the server list was empty. The fallback mirrors the server gate.
+  it('applies the two-thirds gate in the local fallback (1-game wonders stay out)', () => {
+    // Regression: leaderboards once ranked a 1-game 9.5 first whenever the
+    // server list was empty. The fallback mirrors the shared server rule.
     const players = [
-      playerRow('c', 'ج', 't-یک', 'یک', 9.5, 1),
-      playerRow('b', 'ب', 't-دو', 'دو', 7.2, 5),
+      playerRow('c', 'ج', 't-یک', 'یک', 9.5, 1, 1),
+      playerRow('b', 'ب', 't-دو', 'دو', 7.2, 5, 5),
     ];
-    const { processedStats } = computeDynamicAppletStats([], teams, players, {}, {});
+    const { processedStats } = computeDynamicAppletStats(
+      [],
+      teams,
+      players,
+      {},
+      {},
+      recordedMap({ 't-یک': 15, 't-دو': 6 })
+    );
     const ratings = processedStats['pro-league'].ratings;
     expect(ratings).toHaveLength(1);
     expect(ratings[0].id).toBe('b');
     expect(ratings.some((r: any) => r.id === 'c')).toBe(false);
   });
 
-  it('returns an empty fallback list when nobody reaches 5 rated games', () => {
-    const players = [playerRow('c', 'ج', 't-یک', 'یک', 9.5, 1)];
-    const { processedStats } = computeDynamicAppletStats([], teams, players, {}, {});
+  it('keeps a player exactly at two thirds of recorded team matches', () => {
+    const players = [playerRow('edge', 'مرزی', 't-یک', 'یک', 7.1, 2, 2)];
+    const { processedStats } = computeDynamicAppletStats(
+      [],
+      teams,
+      players,
+      {},
+      {},
+      recordedMap({ 't-یک': 3 })
+    );
+    expect(processedStats['pro-league'].ratings.map((r: any) => r.id)).toEqual(['edge']);
+  });
+
+  it('returns an empty fallback list when nobody reaches two thirds of recorded matches', () => {
+    const players = [playerRow('c', 'ج', 't-یک', 'یک', 9.5, 1, 1)];
+    const { processedStats } = computeDynamicAppletStats(
+      [],
+      teams,
+      players,
+      {},
+      {},
+      recordedMap({ 't-یک': 15 })
+    );
     expect(processedStats['pro-league'].ratings).toHaveLength(0);
+  });
+
+  it('derives the denominator from recorded match lineups when no map is supplied', () => {
+    const players = [playerRow('a', 'الف', 't-یک', 'یک', 8.5, 2, 2)];
+    const matches = [
+      { id: 'm1', status: 'finished', league: 'pro-league', seasonId: 'season-1405', teamHomeId: 't-یک', teamHome: 'یک', teamAwayId: 't-دو', teamAway: 'دو', lineups: { home: [{ id: 'a' }], away: [] } },
+      { id: 'm2', status: 'finished', league: 'pro-league', seasonId: 'season-1405', teamHomeId: 't-یک', teamHome: 'یک', teamAwayId: 't-دو', teamAway: 'دو', lineups: { home: [{ id: 'b' }], away: [] } },
+      { id: 'm3', status: 'finished', league: 'pro-league', seasonId: 'season-1405', teamHomeId: 't-یک', teamHome: 'یک', teamAwayId: 't-دو', teamAway: 'دو', lineups: { home: [{ id: 'c' }], away: [] } },
+    ];
+    const { processedStats } = computeDynamicAppletStats(matches, teams, players, {}, {});
+    // 3 recorded matches -> required ceil(6/3) = 2 appearances -> qualifies.
+    expect(processedStats['pro-league'].ratings.map((r: any) => r.id)).toEqual(['a']);
   });
 
   it('keeps server ratings even when scorers/assists/cleansheets are empty', () => {
@@ -317,8 +388,8 @@ describe('computeDynamicAppletStats — ratings single source of truth', () => {
       },
     };
     const players = [
-      playerRow('a', 'الف', 't-یک', 'یک', 8.5, 3),
-      playerRow('b', 'ب', 't-دو', 'دو', 7.2, 6),
+      playerRow('a', 'الف', 't-یک', 'یک', 8.5, 3, 3),
+      playerRow('b', 'ب', 't-دو', 'دو', 7.2, 6, 6),
     ];
     const { processedStats } = computeDynamicAppletStats([], teams, players, {}, persistedStats);
     const ratings = processedStats['pro-league'].ratings;

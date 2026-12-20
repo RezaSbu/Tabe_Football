@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import NewsCard from "../components/NewsCard";
+import NewsPagination from "../components/NewsPagination";
 import { SkeletonGrid } from "../components/ui/Skeleton";
 import EmptyState from "../components/ui/EmptyState";
 import { NewsItem } from "../types";
-import { formatStatNumber } from "../utils";
+import { useNewsArchive } from "../hooks/useNewsArchive";
+import { useNewsPageParam } from "../hooks/useNewsPageParam";
 
 interface NewsPageProps {
   newsCategoryFilter: string;
@@ -14,8 +16,6 @@ interface NewsPageProps {
   setActiveArticle: (article: NewsItem) => void;
 }
 
-const PAGE_SIZE = 20;
-
 export default function NewsPage({
   newsCategoryFilter,
   setNewsCategoryFilter,
@@ -24,71 +24,46 @@ export default function NewsPage({
   setActiveArticle,
 }: NewsPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [page, setPage] = useState(1);
-  const [items, setItems] = useState<NewsItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const { page, setPage, clearPage } = useNewsPageParam();
+  const archive = useNewsArchive({
+    category: newsCategoryFilter,
+    search: newsSearch,
+    page,
+    debounceMs: 350,
+  });
 
   useEffect(() => {
     const tag = searchParams.get("tag");
     if (tag) {
       setNewsSearch(tag);
-      setPage(1);
+      clearPage();
       setSearchParams({}, { replace: true });
     }
-  }, [searchParams, setNewsSearch, setSearchParams]);
+  }, [searchParams, setNewsSearch, clearPage, setSearchParams]);
 
-  // Reset to the first page whenever the filter or the search text changes.
+  // Reset to the first page when the filter or the search text actually
+  // changes (not on initial mount, so ?page=N direct links still work).
+  const prevQuery = useRef({ category: newsCategoryFilter, search: newsSearch });
   useEffect(() => {
-    setPage(1);
-  }, [newsCategoryFilter, newsSearch]);
+    const prev = prevQuery.current;
+    if (prev.category !== newsCategoryFilter || prev.search !== newsSearch) {
+      prevQuery.current = { category: newsCategoryFilter, search: newsSearch };
+      clearPage();
+    }
+  }, [newsCategoryFilter, newsSearch, clearPage]);
 
-  // Debounced server-side fetch with AbortController to cancel stale requests.
+  // If the requested page is beyond the last page, the server clamps it and
+  // we mirror that page back into the URL.
   useEffect(() => {
-    setLoading(true);
-    setLoadError(false);
-    const controller = new AbortController();
-    const t = setTimeout(() => {
-      const params = new URLSearchParams({
-        page: String(page),
-        limit: String(PAGE_SIZE),
-        category: newsCategoryFilter,
-        q: newsSearch,
-      });
-      fetch(`/api/news?${params.toString()}`, { signal: controller.signal })
-        .then(res => {
-          if (!res.ok) throw new Error("news fetch failed");
-          return res.json();
-        })
-        .then(data => {
-          if (data.success) {
-            setItems(Array.isArray(data.items) ? data.items : []);
-            setTotal(Number(data.total) || 0);
-            setTotalPages(Math.max(1, Number(data.totalPages) || 1));
-            if (Number(data.page) && Number(data.page) !== page) {
-              setPage(Number(data.page));
-            }
-          } else {
-            setLoadError(true);
-          }
-        })
-        .catch((e) => {
-          if (e?.name !== "AbortError") setLoadError(true);
-        })
-        .finally(() => setLoading(false));
-    }, 350);
-    return () => { clearTimeout(t); controller.abort(); };
-  }, [page, newsCategoryFilter, newsSearch]);
+    if (!archive.loading && !archive.error && archive.requestedPage === page && archive.page !== page) {
+      setPage(archive.page, { replace: true });
+    }
+  }, [archive.loading, archive.error, archive.requestedPage, archive.page, page, setPage]);
 
-  const pageWindow = (() => {
-    const start = Math.max(1, Math.min(page - 2, Math.max(1, totalPages - 4)));
-    const end = Math.min(totalPages, start + 4);
-    const arr: number[] = [];
-    for (let p = start; p <= end; p++) arr.push(p);
-    return arr;
-  })();
+  const loading = archive.loading;
+  const loadError = archive.error;
+  const items = archive.items;
+
 
   return (
     <div className="space-y-6 animate-in fade-in" dir="rtl">
@@ -178,44 +153,12 @@ export default function NewsPage({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-1.5 pt-2" dir="rtl">
-            <button
-              onClick={() => setPage(p => Math.max(1, p - 1))}
-              disabled={page <= 1}
-              className="rounded-xl px-3 py-1.5 text-xs font-black bg-gray-950 text-gray-300 border border-white/5 hover:text-white disabled:opacity-40 disabled:cursor-default transition"
-            >
-              قبلی
-            </button>
-            {pageWindow[0] > 1 && (
-              <span className="text-[11px] text-slate-500 px-1">...</span>
-            )}
-            {pageWindow.map((p) => (
-              <button
-                key={p}
-                onClick={() => setPage(p)}
-                className={`min-w-8 rounded-xl px-2.5 py-1.5 text-xs font-black font-mono transition ${
-                  p === page
-                    ? "bg-red-655 text-white shadow shadow-red-950/40"
-                    : "bg-gray-950 text-gray-400 hover:text-white border border-white/5"
-                }`}
-              >
-                {formatStatNumber(p)}
-              </button>
-            ))}
-            {pageWindow[pageWindow.length - 1] < totalPages && (
-              <span className="text-[11px] text-slate-500 px-1">...</span>
-            )}
-            <button
-              onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-              disabled={page >= totalPages}
-              className="rounded-xl px-3 py-1.5 text-xs font-black bg-gray-950 text-gray-300 border border-white/5 hover:text-white disabled:opacity-40 disabled:cursor-default transition"
-            >
-              بعدی
-            </button>
-            <span className="w-full text-center text-[11px] text-slate-500 font-bold mt-1">
-              صفحه {formatStatNumber(page)} از {formatStatNumber(totalPages)} ــ {formatStatNumber(total)} خبر
-            </span>
-          </div>
+          <NewsPagination
+            page={archive.page}
+            totalPages={archive.totalPages}
+            total={archive.total}
+            onPage={(p) => setPage(p)}
+          />
         </>
       )}
 

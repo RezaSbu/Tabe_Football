@@ -7,12 +7,12 @@
  * positions the portal publishes — the four broad lines plus the left/right
  * specialities readers actually search for.
  *
- * Gate: a player needs at least MIN_MATCHES played in the scope (season or
- * career) to be listed — a 9.0 in a single game must never out-rank a starter
- * who has played every week.
+ * Gate: rating boards callers pre-filter candidates with the shared
+ * two-thirds rule (shared/ratingEligibility) before calling this module, so a
+ * player who has not played enough of their team's recorded matches never
+ * reaches the buckets. `minMatches` remains available for callers that want an
+ * explicit local floor; the default is 0 (no fixed threshold).
  */
-
-export const MIN_MATCHES_FOR_POSITION_LIST = 3;
 
 /** How many rows a board shows before "نمایش همه" expands it. */
 export const POSITION_LIST_SIZE = 5;
@@ -88,7 +88,7 @@ export function buildPositionLeaders(
   candidates: PositionCandidate[],
   options: { minMatches?: number; perGroup?: number } = {}
 ): PositionLeaderGroup[] {
-  const minMatches = options.minMatches ?? MIN_MATCHES_FOR_POSITION_LIST;
+  const minMatches = options.minMatches ?? 0;
   const perGroup = options.perGroup;
   const buckets = new Map<PositionGroupKey, PositionCandidate[]>();
 

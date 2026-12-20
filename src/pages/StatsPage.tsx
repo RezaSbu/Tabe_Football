@@ -161,11 +161,11 @@ export default function StatsPage({
     if (!seasonId && seasons.length > 0) setSeasonId(defaultSeasonValue(seasons, true));
   }, [seasons, seasonId]);
   const isCareerView = seasonId === "career" || !seasonId;
-  const { playerRows, loading: seasonLoading } = useSeasonData(isCareerView ? null : seasonId);
+  const { teamRows, playerRows, loading: seasonLoading } = useSeasonData(isCareerView ? null : seasonId);
 
   // Season view walks the picked season's rows; the career view lazily loads
   // every season's rows so its per-position boards are true all-time numbers.
-  const { rows: careerRows, loading: careerLoading } = useCareerPlayerRows(isCareerView);
+  const { rows: careerRows, teamRows: careerTeamRows, loading: careerLoading } = useCareerPlayerRows(isCareerView);
 
   const useCup = selectedLeagueFilterOnStats === "hazfi-cup";
   const split = useCup ? "cupStats" : "leagueStats";
@@ -173,15 +173,15 @@ export default function StatsPage({
 
   const seasonAggregates: AggregatedPlayer[] | null =
     !isCareerView && !seasonLoading
-      ? aggregateSeasonRows({ rows: playerRows, players, teams, split, wantLeague })
+      ? aggregateSeasonRows({ rows: playerRows, players, teams, split, wantLeague, teamRows })
       : null;
   const careerAggregates: AggregatedPlayer[] | null =
     isCareerView && !careerLoading && careerRows.length > 0
-      ? aggregateSeasonRows({ rows: careerRows, players, teams, split, wantLeague })
+      ? aggregateSeasonRows({ rows: careerRows, players, teams, split, wantLeague, teamRows: careerTeamRows })
       : null;
 
-  // Scores/assists/clean sheets are aggregated locally from the same rows;
-  // ratings stay server-side (min-5-rated-games rule) so every surface agrees.
+  // Scores/assists/clean sheets/ratings are all aggregated locally from the
+  // same per-season rows using the shared two-thirds rating rule.
   const buildSeasonLeaders = (aggregates: AggregatedPlayer[]): StatsData => {
     const withRank = (
       rows: AggregatedPlayer[],
@@ -200,15 +200,28 @@ export default function StatsPage({
         "cleanSheets",
         (row) => ({ cleanSheets: row.cleanSheets })
       ),
-      ratings: ((stats || {})[useCup ? "hazfi-cup" : selectedLeagueFilterOnStats]?.ratings || []) as any[],
+      ratings: aggregates
+        .filter((row) => row.ratingEligible && row.ratingCount > 0)
+        .map((row) => ({
+          id: row.id,
+          name: row.name,
+          team: row.team,
+          rating: parseFloat((row.ratingSum / row.ratingCount).toFixed(1)),
+          matches: row.matches,
+          ratedGames: row.ratingCount,
+        }))
+        .filter((row) => row.rating > 0)
+        .sort((a, b) => b.rating - a.rating || b.ratedGames - a.ratedGames)
+        .map((row, index) => ({ ...row, rank: index + 1 })) as any[],
     } as StatsData;
   };
 
   const seasonLeaders = seasonAggregates ? buildSeasonLeaders(seasonAggregates) : null;
+  const careerLeaders = isCareerView && careerAggregates ? buildSeasonLeaders(careerAggregates) : null;
 
   // Per-position boards. Season rows first, then the all-season rows; the
   // server leaderboard is only a defensive fallback (e.g. while career data is
-  // still loading) because its min-5-rated-games gate is stricter than ours.
+  // still loading). All three paths already enforce the two-thirds rule.
   const positionLeaderCandidates: PositionCandidate[] = (() => {
     if (seasonAggregates) return toPositionCandidates(seasonAggregates);
     if (careerAggregates) return toPositionCandidates(careerAggregates);
@@ -229,7 +242,7 @@ export default function StatsPage({
   const positionLeaders = buildPositionLeaders(positionLeaderCandidates);
 
   // Current-season only: no archived seasons anymore.
-  const activeStatsData = seasonLeaders || stats[selectedLeagueFilterOnStats] || null;
+  const activeStatsData = seasonLeaders || careerLeaders || stats[selectedLeagueFilterOnStats] || null;
 
   return (
     <div

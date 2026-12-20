@@ -8,6 +8,7 @@ import {
   isDuplicatePlayerName,
   isSamePlayer,
 } from "../../shared/playerIdentity";
+import { resolveMatchTeamIds } from "../../shared/teamMatch";
 import {
   tagEqualsTeamName,
   tagWordsInPlayerName,
@@ -249,7 +250,14 @@ export function registerDetailRoutes(app: Express) {
     if (match) {
       // Phase-2 perf: match view needs only this match; the 1.2MB
       // players+teams tables are resolved via the dedicated lookup below.
-      res.json({ success: true, data: { match } });
+      // Most stored matches have no team ids yet, so resolve them against the
+      // teams table here (never guess /team/:id from the display name on the
+      // client). A missing team record yields null.
+      const { homeId, awayId } = resolveMatchTeamIds(db.teams || [], match);
+      res.json({
+        success: true,
+        data: { match: { ...match, teamHomeId: homeId, teamAwayId: awayId } },
+      });
     } else {
       res.status(404).json({ success: false, message: "مسابقه یافت نشد." });
     }

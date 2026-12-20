@@ -80,6 +80,44 @@ export const normalizeLeagueKey = (key?: string | null): string => {
   return key || "";
 };
 
+export interface MatchTeamIds {
+  homeId: string | null;
+  awayId: string | null;
+}
+
+/**
+ * Resolves a match's home/away team ids against the authoritative teams table.
+ * Stored match team ids are only trusted when they point at an existing team;
+ * otherwise the display name is resolved with resolveTeam (exact first, then
+ * most-specific). Never guesses an id or falls back to the display name, so a
+ * missing team record yields null instead of a broken /team/:id route.
+ */
+export function resolveMatchTeamIds<T extends TeamLike>(
+  teams: T[],
+  match: { teamHomeId?: unknown; teamAwayId?: unknown; teamHome?: unknown; teamAway?: unknown } | null | undefined
+): MatchTeamIds {
+  if (!match) return { homeId: null, awayId: null };
+  const list = Array.isArray(teams) ? teams : [];
+  const byStoredId = (value: unknown): string | null => {
+    if (value == null) return null;
+    const raw = String(value).trim();
+    if (!raw) return null;
+    if (list.length === 0) return raw;
+    const hit = list.find((t) => t && String(t.id) === raw);
+    return hit && hit.id != null && String(hit.id).trim() ? String(hit.id) : null;
+  };
+  const byName = (value: unknown): string | null => {
+    const raw = value == null ? "" : String(value).trim();
+    if (!raw || list.length === 0) return null;
+    const hit = resolveTeam(list, raw);
+    return hit && hit.id != null && String(hit.id).trim() ? String(hit.id) : null;
+  };
+  return {
+    homeId: byStoredId(match.teamHomeId) || byName(match.teamHome),
+    awayId: byStoredId(match.teamAwayId) || byName(match.teamAway),
+  };
+}
+
 /**
  * Single source of truth for team -> league resolution (server recalc AND
  * client season tables). Honors the team record's divisionKey (promotion /

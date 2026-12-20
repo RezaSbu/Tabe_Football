@@ -4,6 +4,7 @@
  * (often placeholder) combo rating. Shared by both TOTW widgets so the side
  * list and the pitch can never disagree.
  */
+import { normalizeSeasonId } from "./totwSeasons";
 
 export function weekNumberOf(week: unknown): number {
   const fa = "۰۱۲۳۴۵۶۷۸۹";
@@ -13,25 +14,34 @@ export function weekNumberOf(week: unknown): number {
 }
 
 function numericRating(v: unknown): number | null {
-  const r = typeof v === "number" ? v : parseFloat(String(v ?? ""));
-  return v != null && !isNaN(r) ? r : null;
+  if (v == null) return null;
+  if (typeof v === "string" && !v.trim()) return null;
+  const r = typeof v === "number" ? v : parseFloat(String(v));
+  return Number.isFinite(r) && r > 0 ? r : null;
+}
+
+function matchSeasonId(m: any): string | null {
+  return normalizeSeasonId(m?.seasonId ?? m?.season_id ?? m?.season);
 }
 
 /**
  * Best (max) lineup rating per player id across all matches of the given
- * league tab + week. Starters and substitutes both count; a player who
- * appeared twice in one week keeps his best game.
+ * league tab + week (+ season when provided). Starters and substitutes both
+ * count; a player who appeared twice in one week keeps his best game.
  */
 export function buildWeekRatings(
   matches: any[],
   leagueKey: string,
   group: string,
-  week: number
+  week: number,
+  seasonId?: string | null
 ): Map<string, number> {
   const map = new Map<string, number>();
   if (!week || week <= 0) return map;
+  const wantedSeason = normalizeSeasonId(seasonId);
   for (const m of matches || []) {
     if (!m || m.league !== leagueKey) continue;
+    if (wantedSeason && matchSeasonId(m) !== wantedSeason) continue;
     if (leagueKey === "league-2" && String((m as any).group || "a") !== (group || "a")) continue;
     if (weekNumberOf((m as any).week) !== week) continue;
     const lists = [m?.lineups?.home, m?.lineups?.away, m?.lineups?.homeSubs, m?.lineups?.awaySubs];
@@ -50,18 +60,16 @@ export function buildWeekRatings(
 }
 
 /**
- * Resolution order: real week-match rating -> live player rating ->
- * stored combo rating -> null. Never invents a number.
+ * Only a real rating entered for this week's match is returned. Live player
+ * ratings and stored combo placeholders are never fallbacks; missing means
+ * the UI shows "—" (نمره ثبت نشده).
  */
 export function resolveTotwRating(
-  weekRatings: Map<string, number>,
-  playerId: unknown,
-  liveRating: unknown,
-  storedRating: unknown
+  weekRatings: Map<string, number> | null | undefined,
+  playerId: unknown
 ): number | null {
   const id = String(playerId ?? "");
-  if (id && weekRatings.has(id)) return weekRatings.get(id) as number;
-  const live = numericRating(liveRating);
-  if (live != null) return live;
-  return numericRating(storedRating);
+  if (!id || !weekRatings || !weekRatings.has(id)) return null;
+  const rating = numericRating(weekRatings.get(id));
+  return rating != null ? rating : null;
 }

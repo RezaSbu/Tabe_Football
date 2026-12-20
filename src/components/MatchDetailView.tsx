@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { Link } from "react-router-dom";
 import { 
   ArrowLeft, Calendar, MapPin, Clock, Shield, 
   AlertCircle, Sparkles, Trophy, ListOrdered, Shirt, GitCompareArrows, Newspaper 
@@ -6,6 +7,7 @@ import {
 import { StandingRow } from "../types";
 import { convertGregorianToShamsi, formatStatNumber, normalizePersianString, getSafeImageUrl } from "../utils";
 import { minuteSortKey } from "../shared/matchMinute";
+import { resolveMatchTeamIds } from "../shared/teamMatch";
 import TeamLogo from "./TeamLogo";
 import MatchPitch from "../matchcenter/MatchPitch";
 import { enrichMatchForPitch } from "../matchcenter/toPitchPlayer";
@@ -82,6 +84,10 @@ export default function MatchDetailView({
   const [matchNews, setMatchNews] = useState<any[]>([]);
   const isPlayed = match.status === "live" || match.status === "finished";
   const isLive = match.status === "live";
+  // Valid team ids come from the API (resolved against the teams table) and
+  // fall back to the same shared resolver over the loaded teams list. A team
+  // without a real record stays plain text rather than linking to /team/name.
+  const { homeId: homeTeamId, awayId: awayTeamId } = resolveMatchTeamIds(allTeams, match);
 
   // Match news: only items whose TEXT mentions BOTH teams (fetched server-side).
   useEffect(() => {
@@ -364,11 +370,35 @@ export default function MatchDetailView({
 
             {/* home team */}
             <div className="flex flex-col items-center text-center gap-2">
-              <div className="h-16 w-16 sm:h-24 sm:w-24 rounded-full bg-gradient-to-br from-white/15 to-white/5 border-2 border-white/20 shadow-2xl backdrop-blur flex items-center justify-center overflow-hidden">
-                <TeamLogo logo={match.teamHomeLogo} fallback="🛡️" size="lg" />
-              </div>
+              {homeTeamId ? (
+                <Link
+                  to={`/team/${encodeURIComponent(homeTeamId)}`}
+                  aria-label={`پروفایل تیم ${match.teamHome}`}
+                  title={`مشاهده پروفایل ${match.teamHome}`}
+                  className="h-16 w-16 sm:h-24 sm:w-24 rounded-full bg-gradient-to-br from-white/15 to-white/5 border-2 border-white/20 shadow-2xl backdrop-blur flex items-center justify-center overflow-hidden transition cursor-pointer hover:border-emerald-400/70 hover:bg-white/15 hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0c0f14]"
+                >
+                  <TeamLogo logo={match.teamHomeLogo} fallback="🛡️" size="lg" />
+                </Link>
+              ) : (
+                <div className="h-16 w-16 sm:h-24 sm:w-24 rounded-full bg-gradient-to-br from-white/15 to-white/5 border-2 border-white/20 shadow-2xl backdrop-blur flex items-center justify-center overflow-hidden">
+                  <TeamLogo logo={match.teamHomeLogo} fallback="🛡️" size="lg" />
+                </div>
+              )}
               <div className="space-y-1">
-                <h4 className="font-black text-white text-sm sm:text-lg leading-tight max-w-[120px] sm:max-w-[180px] truncate">{match.teamHome}</h4>
+                <h4 className="font-black text-white text-sm sm:text-lg leading-tight max-w-[120px] sm:max-w-[180px] truncate">
+                  {homeTeamId ? (
+                    <Link
+                      to={`/team/${encodeURIComponent(homeTeamId)}`}
+                      aria-label={`پروفایل تیم ${match.teamHome}`}
+                      title={`مشاهده پروفایل ${match.teamHome}`}
+                      className="block truncate rounded transition cursor-pointer hover:text-emerald-300 hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80"
+                    >
+                      {match.teamHome}
+                    </Link>
+                  ) : (
+                    match.teamHome
+                  )}
+                </h4>
                 {homeRank && (
                   <span className="inline-block text-[10px] rounded-full bg-white/10 border border-white/15 px-2 py-0.5 text-slate-200 font-bold">
                     رتبه {formatStatNumber(homeRank.rank)} جدول
@@ -434,11 +464,35 @@ export default function MatchDetailView({
 
             {/* away team */}
             <div className="flex flex-col items-center text-center gap-2">
-              <div className="h-16 w-16 sm:h-24 sm:w-24 rounded-full bg-gradient-to-br from-white/15 to-white/5 border-2 border-white/20 shadow-2xl backdrop-blur flex items-center justify-center overflow-hidden">
-                <TeamLogo logo={match.teamAwayLogo} fallback="⚔️" size="lg" />
-              </div>
+              {awayTeamId ? (
+                <Link
+                  to={`/team/${encodeURIComponent(awayTeamId)}`}
+                  aria-label={`پروفایل تیم ${match.teamAway}`}
+                  title={`مشاهده پروفایل ${match.teamAway}`}
+                  className="h-16 w-16 sm:h-24 sm:w-24 rounded-full bg-gradient-to-br from-white/15 to-white/5 border-2 border-white/20 shadow-2xl backdrop-blur flex items-center justify-center overflow-hidden transition cursor-pointer hover:border-emerald-400/70 hover:bg-white/15 hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0c0f14]"
+                >
+                  <TeamLogo logo={match.teamAwayLogo} fallback="⚔️" size="lg" />
+                </Link>
+              ) : (
+                <div className="h-16 w-16 sm:h-24 sm:w-24 rounded-full bg-gradient-to-br from-white/15 to-white/5 border-2 border-white/20 shadow-2xl backdrop-blur flex items-center justify-center overflow-hidden">
+                  <TeamLogo logo={match.teamAwayLogo} fallback="⚔️" size="lg" />
+                </div>
+              )}
               <div className="space-y-1">
-                <h4 className="font-black text-white text-sm sm:text-lg leading-tight max-w-[120px] sm:max-w-[180px] truncate">{match.teamAway}</h4>
+                <h4 className="font-black text-white text-sm sm:text-lg leading-tight max-w-[120px] sm:max-w-[180px] truncate">
+                  {awayTeamId ? (
+                    <Link
+                      to={`/team/${encodeURIComponent(awayTeamId)}`}
+                      aria-label={`پروفایل تیم ${match.teamAway}`}
+                      title={`مشاهده پروفایل ${match.teamAway}`}
+                      className="block truncate rounded transition cursor-pointer hover:text-emerald-300 hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80"
+                    >
+                      {match.teamAway}
+                    </Link>
+                  ) : (
+                    match.teamAway
+                  )}
+                </h4>
                 {awayRank && (
                   <span className="inline-block text-[10px] rounded-full bg-white/10 border border-white/15 px-2 py-0.5 text-slate-200 font-bold">
                     رتبه {formatStatNumber(awayRank.rank)} جدول

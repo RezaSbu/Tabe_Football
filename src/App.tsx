@@ -99,7 +99,6 @@ function TabContent({ d, triggerMockGoalNotification }: { d: ReturnType<typeof u
       leagueKey={leagueKey}
       bracket={d.bracket}
       standings={d.standings}
-      news={d.news}
       matches={d.matches}
       teams={d.teams}
       players={d.players}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveTeam, isExactTeamName, resolveTeamLeague, normalizeLeagueKey } from "../../shared/teamMatch";
+import { resolveTeam, isExactTeamName, resolveTeamLeague, normalizeLeagueKey, resolveMatchTeamIds } from "../../shared/teamMatch";
 
 const teams = [
   { id: "team-1785484986454", name: "استقلال خوزستان", logo: "khuzestan.png", divisionKey: "pro-league" },
@@ -72,6 +72,56 @@ describe("resolveTeamLeague", () => {
   it("returns null when no record carries a divisionKey", () => {
     expect(resolveTeamLeague([{ id: "t1", name: "بدون لیگ" }], "", "بدون لیگ")).toBeNull();
     expect(resolveTeamLeague([], "", "گل گهر")).toBeNull();
+  });
+});
+
+describe("resolveMatchTeamIds", () => {
+  it("uses valid stored team ids", () => {
+    expect(
+      resolveMatchTeamIds(teams, {
+        teamHomeId: "team-1785484986454",
+        teamAwayId: "team-1785483285455",
+        teamHome: "نام قدیمی",
+        teamAway: "نام دیگر",
+      })
+    ).toEqual({ homeId: "team-1785484986454", awayId: "team-1785483285455" });
+  });
+
+  it("resolves both teams by exact name when stored ids are null or invalid", () => {
+    expect(
+      resolveMatchTeamIds(teams, {
+        teamHomeId: null,
+        teamAwayId: "deleted-team",
+        teamHome: "استقلال",
+        teamAway: "استقلال خوزستان",
+      })
+    ).toEqual({ homeId: "team-1785483285455", awayId: "team-1785484986454" });
+  });
+
+  it("resolves a short team name to the specific team record", () => {
+    expect(resolveMatchTeamIds(teams, { teamHome: "گل گهر", teamAway: "استقل" })).toEqual({
+      homeId: "team-gol-gohar",
+      awayId: "team-1785483285455",
+    });
+  });
+
+  it("returns null for teams with no record instead of guessing a route id", () => {
+    expect(resolveMatchTeamIds(teams, { teamHome: "باشگاه ناشناخته", teamAway: "سونگون" })).toEqual({
+      homeId: null,
+      awayId: "futsal-sun",
+    });
+    expect(resolveMatchTeamIds(teams, { teamHome: "تیم بدون رکورد", teamAway: "تیم دوم" })).toEqual({
+      homeId: null,
+      awayId: null,
+    });
+  });
+
+  it("handles null match and keeps trusted stored ids when teams are not loaded yet", () => {
+    expect(resolveMatchTeamIds(teams, null)).toEqual({ homeId: null, awayId: null });
+    expect(resolveMatchTeamIds([], { teamHomeId: "t1", teamAwayId: "t2" })).toEqual({
+      homeId: "t1",
+      awayId: "t2",
+    });
   });
 });
 

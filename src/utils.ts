@@ -2,7 +2,14 @@
  * Returns a robust image URL, proxying third-party assets (like Varzesh3)
  * to bypass referrer blocks and hotlinking prevention in iframe environments.
  */
-import { resolveTeamLeague, normalizeLeagueKey } from "./shared/teamMatch";
+import { resolveTeamLeague, resolveTeam, normalizeLeagueKey } from "./shared/teamMatch";
+import {
+  collectRecordedTeamMatches,
+  isRatingEligible,
+  ratingAverage,
+  totalRecordedMatchesForTeam,
+  type RecordedTeamMatchCounts,
+} from "./shared/ratingEligibility";
 
 export const getSafeImageUrl = (url: string): string => {
   if (!url) {
@@ -320,7 +327,8 @@ export function computeDynamicAppletStats(
   rawTeams: any[],
   rawPlayers: any[],
   persistedStandings?: Record<string, any[]>,
-  persistedStats?: Record<string, any>
+  persistedStats?: Record<string, any>,
+  persistedRecordedTeamMatches?: RecordedTeamMatchCounts | null
 ): {
   processedMatches: any[];
   processedTeams: any[];
@@ -525,6 +533,18 @@ export function computeDynamicAppletStats(
     }
   });
 
+  // Denominator of the two-thirds rating rule. The lite slice has no match
+  // lineups, so the server-derived map (built from full matches before
+  // stripping) is preferred; otherwise derive it from matches that still
+  // carry lineups (full payload / tests).
+  const hasRecordedMap =
+    !!persistedRecordedTeamMatches &&
+    (Object.keys(persistedRecordedTeamMatches.league || {}).length > 0 ||
+      Object.keys(persistedRecordedTeamMatches.cup || {}).length > 0);
+  const recordedTeamMatches = hasRecordedMap
+    ? (persistedRecordedTeamMatches as RecordedTeamMatchCounts)
+    : collectRecordedTeamMatches(processedMatches, processedTeams);
+
   // 5. Individual Stats tables
   const processedStats: Record<string, any> = {};
   const statsLeagues = ["pro-league", "league-1", "league-2", "hazfi-cup", "futsal"];
@@ -538,7 +558,13 @@ export function computeDynamicAppletStats(
     if (leagueKey === "hazfi-cup") {
       eligiblePlayers = processedPlayers.filter((p: any) => {
         const cStats = p.cupStats || {};
-        return (cStats.goals > 0 || cStats.assists > 0 || cStats.cleanSheets > 0 || cStats.averageRating > 0);
+        return (
+          cStats.goals > 0 ||
+          cStats.assists > 0 ||
+          cStats.cleanSheets > 0 ||
+          cStats.averageRating > 0 ||
+          Number(cStats.ratingCount) > 0
+        );
       });
     } else {
       eligiblePlayers = processedPlayers.filter((p: any) => normalizeLeagueKey(getTeamLeague(p.teamId, p.teamName)) === leagueKey);
@@ -591,38 +617,67 @@ export function computeDynamicAppletStats(
       }));
 
     // Single source of truth for the ratings rank: the server leaderboard
-    // (min-5-rated-games rule applied there). The homepage widget renders the
+    // (shared two-thirds rule applied there). The homepage widget renders the
     // very same array, so the two surfaces can never disagree.
     const serverRatings = (persistedStats && persistedStats[leagueKey] && Array.isArray(persistedStats[leagueKey].ratings))
       ? persistedStats[leagueKey].ratings
       : null;
 
-    // Local fallback mirrors the server min-5-rated-games gate (stats.ts):
-    // a single 9.0 in 1-2 games must not top any league board.
+    // Local fallback mirrors the server two-thirds rule (ratingEligibility):
+    // a player must have played at least two thirds of their team's recorded
+    // matches and own at least one valid rating. The all-time server map is
+    // summed across seasons to mirror the all-time player aggregates.
     const isCupKey = leagueKey === "hazfi-cup";
     const ratings = serverRatings && serverRatings.length > 0
       ? serverRatings.map((r: any, idx: number) => ({ ...r, rank: idx + 1 }))
       : [...eligiblePlayers]
           .map((p: any) => {
             const split = isCupKey ? (p.cupStats || {}) : (p.leagueStats || {});
-            const rating = (split.averageRating ?? p.averageRating ?? null);
-            const ratedGames = Number(split.ratingCount) || 0;
-            return { p, rating, ratedGames };
+            const ratingCount = Number(split.ratingCount) || 0;
+            const ratingSum = Number(split.ratingSum);
+            const raw = Number.isFinite(ratingSum) ? ratingAverage(ratingSum, ratingCount) : null;
+            const fallback =
+              raw == null && split.averageRating != null && Number(split.averageRating) > 0
+                ? Number(split.averageRating)
+                : null;
+            const effective = raw ?? fallback;
+            const team = resolveTeam(processedTeams, p.teamId || p.teamName);
+            return {
+              p,
+              rating: effective != null && effective > 0 ? parseFloat(effective.toFixed(1)) : null,
+              appearances: Number(split.matches) || 0,
+              ratingCount,
+              recordedTeamMatches: totalRecordedMatchesForTeam(
+                recordedTeamMatches,
+                team,
+                isCupKey ? "cup" : "league"
+              ),
+            };
           })
-          .filter((item: any) => item.rating > 0 && item.ratedGames >= 5)
-          .sort((a, b) => b.rating - a.rating)
-          .map((item: any, idx) => ({
+          .filter(
+            (item: any): item is { p: any; rating: number; appearances: number; ratingCount: number; recordedTeamMatches: number } =>
+              item.rating != null &&
+              item.rating > 0 &&
+              isRatingEligible({
+                appearances: item.appearances,
+                ratingCount: item.ratingCount,
+                recordedTeamMatches: item.recordedTeamMatches,
+              })
+          )
+          .sort((a, b) => b.rating - a.rating || b.ratingCount - a.ratingCount)
+          .map((item, idx) => ({
             rank: idx + 1,
             id: item.p.id,
             name: item.p.name,
             team: item.p.teamName,
             rating: item.rating,
-            matches: item.ratedGames
+            matches: item.appearances,
+            ratedGames: item.ratingCount
           }));
 
     // Ratings may be the ONLY populated leaderboard (e.g. a season with no
     // goals/assists/cleansheets yet): include them in the availability gate
-    // so a server-sourced (min-5) ratings array is never dropped.
+    // so a server-sourced ratings array is never dropped.
     if (scorers.length > 0 || assists.length > 0 || cleansheets.length > 0 || ratings.length > 0) {
       statsObj = { scorers, assists, cleansheets, ratings };
     } else if (persistedStats && persistedStats[leagueKey]) {
