@@ -12,6 +12,7 @@ import AdSlot, { isAdActive } from "../components/AdSlot";
 import { AdItem } from "../types";
 import { formatStatNumber, formatCompactViews } from "../utils";
 import { sortNewsNewestFirst } from "../shared/newsSort";
+import { matchesNewsCategory } from "../shared/newsCategory";
 import RichText from "../components/ui/RichText";
 import { toPlainText } from "../shared/richText";
 
@@ -130,15 +131,14 @@ export default function HomePage({
     { id: "league-2-group-b", label: "لیگ دو (ب)" },
   ];
 
-  const mainCategories = ["pro-league", "league-1", "league-2", "hazfi-cup"];
   // Newest-first is THE rule for latest-news surfaces (single shared
   // comparator with id tiebreak — the raw prop order is PG heap order).
+  // Category matching uses the same shared predicate as /api/news.
   const filteredNewsList = sortNewsNewestFirst(news.filter((art) => {
     const matchesSearch = toPlainText(art.title).toLowerCase().includes(newsSearch.toLowerCase()) ||
       toPlainText(art.summary).toLowerCase().includes(newsSearch.toLowerCase()) ||
-      art.tags.some((t: string) => t.toLowerCase().includes(newsSearch.toLowerCase()));
-    const matchesCat = newsCategoryFilter === "all" ||
-      (newsCategoryFilter === "other" ? !mainCategories.includes(art.category) : art.category === newsCategoryFilter);
+      (art.tags || []).some((t: string) => t.toLowerCase().includes(newsSearch.toLowerCase()));
+    const matchesCat = matchesNewsCategory(art, newsCategoryFilter);
     return matchesSearch && matchesCat;
   }));
 

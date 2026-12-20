@@ -1,10 +1,9 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { StandingRow, NewsItem, MatchItem, TeamItem, PlayerItem, StatsData } from "../types";
 import { Trophy, Award, Newspaper, Calendar, BarChart3, List, ChevronLeft, Star, Flame, Zap, Target, Search, X } from "lucide-react";
 import { isTeamInDb, convertGregorianToShamsi, formatStatNumber } from "../utils";
 import { resolveTeam, resolveTeamLeagueWithFallback, normalizeLeagueKey } from "../shared/teamMatch";
-import { sortNewsNewestFirst } from "../shared/newsSort";
 import HazfiCupBracket from "./HazfiCupBracket";
 import TeamLogo from "./TeamLogo";
 import SeasonSwitcher, { defaultSeasonValue } from "./SeasonSwitcher";
@@ -12,13 +11,17 @@ import PositionLeaders from "./PositionLeaders";
 import { buildPositionLeaders, PositionCandidate } from "../shared/positionLeaders";
 import { aggregateSeasonRows, AggregatedPlayer, toPositionCandidates } from "../shared/seasonAggregate";
 import { useSeasons, useSeasonData } from "../hooks/useSeasonData";
+import { useNewsArchive } from "../hooks/useNewsArchive";
+import { useNewsPageParam } from "../hooks/useNewsPageParam";
+import NewsPagination from "./NewsPagination";
+import { SkeletonGrid } from "./ui/Skeleton";
+import EmptyState from "./ui/EmptyState";
 import RichText from "./ui/RichText";
 import { toPlainText } from "../shared/richText";
 
 interface LeagueTablesProps {
   leagueKey?: "pro-league" | "league-1" | "league-2" | "hazfi-cup";
   standings: Record<string, StandingRow[]>;
-  news: NewsItem[];
   matches?: MatchItem[];
   teams?: TeamItem[];
   players?: PlayerItem[];
@@ -32,7 +35,6 @@ interface LeagueTablesProps {
 }
 
 const VISIBLE_DEFAULT_STATS = 10;
-const LEAGUE_NEWS_PAGE_SIZE = 20;
 const ListIcon = List;
 const XIcon = X;
 
@@ -128,7 +130,6 @@ function StatCard({
 export default function LeagueTables({
   leagueKey = "pro-league",
   standings,
-  news,
   matches = [],
   teams = [],
   players = [],
@@ -144,9 +145,35 @@ export default function LeagueTables({
   const [activeL2Group, setActiveL2Group] = useState<"league-2-group-a" | "league-2-group-b">("league-2-group-a");
   const [matchSearch, setMatchSearch] = useState<string>("");
   const [weekFilter, setWeekFilter] = useState<number | null>(null);
-  const [newsPage, setNewsPage] = useState(1);
-  // Back to page 1 whenever the league surface changes.
-  useEffect(() => { setNewsPage(1); }, [leagueKey]);
+  const { page: newsPage, setPage: setNewsPage, clearPage: clearNewsPage } = useNewsPageParam();
+  // Back to page 1 whenever the league surface really changes (not on initial
+  // mount, so a direct /league-1?page=5 link restores that page).
+  const prevLeagueKeyRef = useRef(leagueKey);
+  useEffect(() => {
+    if (prevLeagueKeyRef.current !== leagueKey) {
+      prevLeagueKeyRef.current = leagueKey;
+      clearNewsPage();
+    }
+  }, [leagueKey, clearNewsPage]);
+  // Dedicated league news comes from the same server-paginated /api/news
+  // endpoint as the /news archive, so ids, order, totals and page boundaries
+  // are identical and all pages (not just the newest lite-60 subset) exist.
+  const leagueNews = useNewsArchive({
+    category: leagueKey,
+    page: newsPage,
+    enabled: subTab === "news",
+  });
+  useEffect(() => {
+    if (
+      subTab === "news" &&
+      !leagueNews.loading &&
+      !leagueNews.error &&
+      leagueNews.requestedPage === newsPage &&
+      leagueNews.page !== newsPage
+    ) {
+      setNewsPage(leagueNews.page, { replace: true });
+    }
+  }, [subTab, leagueNews.loading, leagueNews.error, leagueNews.requestedPage, leagueNews.page, newsPage, setNewsPage]);
   // Phase 5: per-season standings + leaders, derived from the season tables.
   // Matches/news stay as-is (matches carry their own season; news is global).
   const seasons = useSeasons();
@@ -323,36 +350,9 @@ export default function LeagueTables({
     m.teamAway?.toLowerCase().includes(matchSearch.toLowerCase())
   );
 
-  // News items filtering
-  const filteredNews = news.filter(n => {
-    const isCategory = n.category === leagueKey;
-    const isTagged = n.tags?.some(t => {
-      if (leagueKey === "pro-league") return t.includes("لیگ برتر") || t.includes("پرسپولیس") || t.includes("استقلال") || t.includes("سپاهان") || t.includes("تراکتور");
-      if (leagueKey === "league-1") return t.includes("لیگ یک") || t.includes("آزادگان") || t.includes("خیبر");
-      if (leagueKey === "league-2") return t.includes("لیگ دو") || t.includes("لیگ 2");
-      if (leagueKey === "hazfi-cup") return t.includes("حذفی") || t.includes("جام حذفی");
-      return false;
-    });
-    return isCategory || isTagged;
-  });
-
-  // Dedicated-news pagination — same UX as the NewsPage archive: newest-first
-  // (shared rule), 20 per page. Client-side slice only: the list prop is
-  // already in memory via bulk /api/data, so no new endpoint is needed.
-  const sortedLeagueNews = React.useMemo(() => sortNewsNewestFirst(filteredNews), [filteredNews]);
-  const leagueNewsTotalPages = Math.max(1, Math.ceil(sortedLeagueNews.length / LEAGUE_NEWS_PAGE_SIZE));
-  const safeNewsPage = Math.min(Math.max(newsPage, 1), leagueNewsTotalPages);
-  const pagedLeagueNews = sortedLeagueNews.slice(
-    (safeNewsPage - 1) * LEAGUE_NEWS_PAGE_SIZE,
-    safeNewsPage * LEAGUE_NEWS_PAGE_SIZE
-  );
-  const leagueNewsPageWindow = (() => {
-    const start = Math.max(1, Math.min(safeNewsPage - 2, Math.max(1, leagueNewsTotalPages - 4)));
-    const end = Math.min(leagueNewsTotalPages, start + 4);
-    const arr: number[] = [];
-    for (let p = start; p <= end; p++) arr.push(p);
-    return arr;
-  })();
+  // Dedicated-news pagination is served by /api/news (see useNewsArchive
+  // above): shared newest-first order, shared category predicate and the
+  // same 20-per-page boundaries as the /news archive.
 
   // Calculate league players and stats dynamically.
   // Membership comes from the team record's divisionKey (promotion-safe);
@@ -928,14 +928,24 @@ export default function LeagueTables({
       {/* 2.4 TAB - DEDICATED NEWS */}
       {subTab === "news" && (
         <div>
-          {filteredNews.length === 0 ? (
+          {leagueNews.loading ? (
+            <SkeletonGrid count={6} />
+          ) : leagueNews.error ? (
+            <EmptyState
+              icon="search"
+              title="خطا در دریافت خبرها"
+              hint="اتصال را بررسی کنید و دوباره تلاش کنید."
+              actionLabel="تلاش مجدد"
+              onAction={() => window.location.reload()}
+            />
+          ) : leagueNews.items.length === 0 ? (
             <div className="p-12 text-center rounded-2xl border border-dashed border-white/5 text-xs text-slate-500 font-bold bg-gray-900">
               هیچ مقاله، تحلیل فنی یا شایعه خبری داغ مرتبط با این لیگ یافت نگردید.
             </div>
           ) : (
             <div className="space-y-6">
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {pagedLeagueNews.map((item) => (
+              {leagueNews.items.map((item) => (
                 <Link
                   key={item.id}
                   to={`/news/${item.id}`}
@@ -943,7 +953,7 @@ export default function LeagueTables({
                   className={`group rounded-2xl border border-white/5 bg-gray-900 overflow-hidden hover:border-emerald-500/20 transition shadow cursor-pointer flex flex-col justify-between`}
                 >
                   <div className="relative aspect-video w-full bg-slate-950 overflow-hidden">
-                    <img loading="lazy" decoding="async"                       src={item.image}
+                    <img loading="lazy" decoding="async" src={item.image}
                       alt={toPlainText(item.title)}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover transition duration-500 group-hover:scale-104"
@@ -967,46 +977,12 @@ export default function LeagueTables({
               ))}
             </div>
 
-            {leagueNewsTotalPages > 1 && (
-              <div className="flex flex-wrap items-center justify-center gap-1.5 pt-2" dir="rtl">
-                <button
-                  onClick={() => setNewsPage(p => Math.max(1, p - 1))}
-                  disabled={safeNewsPage <= 1}
-                  className="rounded-xl px-3 py-1.5 text-xs font-black bg-gray-950 text-gray-300 border border-white/5 hover:text-white disabled:opacity-40 disabled:cursor-default transition"
-                >
-                  قبلی
-                </button>
-                {leagueNewsPageWindow[0] > 1 && (
-                  <span className="text-[11px] text-slate-500 px-1">...</span>
-                )}
-                {leagueNewsPageWindow.map((p) => (
-                  <button
-                    key={p}
-                    onClick={() => setNewsPage(p)}
-                    className={`min-w-8 rounded-xl px-2.5 py-1.5 text-xs font-black font-mono transition ${
-                      p === safeNewsPage
-                        ? "bg-red-655 text-white shadow shadow-red-950/40"
-                        : "bg-gray-950 text-gray-400 hover:text-white border border-white/5"
-                    }`}
-                  >
-                    {formatStatNumber(p)}
-                  </button>
-                ))}
-                {leagueNewsPageWindow[leagueNewsPageWindow.length - 1] < leagueNewsTotalPages && (
-                  <span className="text-[11px] text-slate-500 px-1">...</span>
-                )}
-                <button
-                  onClick={() => setNewsPage(p => Math.min(leagueNewsTotalPages, p + 1))}
-                  disabled={safeNewsPage >= leagueNewsTotalPages}
-                  className="rounded-xl px-3 py-1.5 text-xs font-black bg-gray-950 text-gray-300 border border-white/5 hover:text-white disabled:opacity-40 disabled:cursor-default transition"
-                >
-                  بعدی
-                </button>
-                <span className="w-full text-center text-[11px] text-slate-500 font-bold mt-1">
-                  صفحه {formatStatNumber(safeNewsPage)} از {formatStatNumber(leagueNewsTotalPages)} ــ {formatStatNumber(sortedLeagueNews.length)} خبر
-                </span>
-              </div>
-            )}
+            <NewsPagination
+              page={leagueNews.page}
+              totalPages={leagueNews.totalPages}
+              total={leagueNews.total}
+              onPage={(p) => setNewsPage(p)}
+            />
             </div>
           )}
         </div>
