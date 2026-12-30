@@ -101,14 +101,6 @@ export function propagateTeamRename(db: any, input: TeamRenameInput): TeamRename
       });
     });
 
-    // Club transfer hub rows are structural (season data), not news.
-    (db.teamTransfersList || []).forEach((row: any) => {
-      if (same(row?.teamName, previousName)) {
-        row.teamName = newName;
-        if (logoChanged && "teamLogo" in row) row.teamLogo = input.newLogo || "";
-        tables.add("teamTransfersList");
-      }
-    });
   }
 
   if (tables.size > 0) tables.add("teams");

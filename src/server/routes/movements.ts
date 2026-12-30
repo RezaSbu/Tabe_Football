@@ -5,6 +5,18 @@ import { auditLog } from "../utils/audit";
 import { saveDB, markTablesDirty } from "../services/database";
 import { requirePermission, requireOwner } from "../middleware/auth";
 import { pool } from "../db";
+import {
+  buildClubMovements,
+  buildTeamTransferBoard,
+  filterClubMovements,
+  getActiveSeasonId,
+  getSeasonHalfCutoff,
+  mapSeasonOptions,
+  paginateMovements,
+  parseHalfFilter,
+  resolveCurrentHalf,
+  resolveSeasonFilter,
+} from "../../shared/movementBoard";
 
 // Real club-movement ledger. Transfer News (`transfers`, /api/transfers) is a
 // separate news-only domain and is NEVER touched here: creating a movement
@@ -12,64 +24,55 @@ import { pool } from "../db";
 export function registerMovementRoutes(app: Express) {
   // Public club-movement feed (transfers page). This is a SEPARATE domain from
   // Transfer News (`transfers`): real, audited club changes only — no news
-  // items are ever read or written here.
+  // items are ever read or written here. Filtering and pagination are done on
+  // the server so the public page can page through the ledger 20 rows at a time.
   app.get("/api/club-movements", (req: Request, res: Response) => {
     const currentDB = loadDB();
-    const kind = String((req.query as any).kind || "all");
-    const seasonId = String((req.query as any).seasonId || "").trim();
-    const teamById = (id: any) =>
-      id == null || id === "" ? null : (currentDB.teams || []).find((t: any) => String(t.id) === String(id)) || null;
-    const seasonOf = (id: any) =>
-      (currentDB.seasons || []).find((s: any) => String(s.id) === String(id)) || null;
-
-    const build = (rows: any[], people: any[], idField: string, movementKind: "player" | "coach") =>
-      rows.map((m: any) => {
-        const person = (people || []).find((p: any) => String(p.id) === String(m[idField]));
-        const from = teamById(m.fromTeamId);
-        const to = teamById(m.toTeamId);
-        const season = seasonOf(m.seasonId);
-        return {
-          id: m.id,
-          kind: movementKind,
-          personId: m[idField] != null ? String(m[idField]) : null,
-          personName: person?.name || "",
-          personImage: person?.image || "",
-          position: person?.position || "",
-          fromTeamId: m.fromTeamId || null,
-          fromTeamName: from?.name || null,
-          fromTeamLogo: from?.logo || "",
-          toTeamId: m.toTeamId || null,
-          toTeamName: to?.name || null,
-          toTeamLogo: to?.logo || "",
-          seasonId: m.seasonId || null,
-          seasonName: season?.name || null,
-          movementDate: m.movementDate || null,
-          note: m.note || null,
-        };
-      });
-
-    let movements: any[] = [];
-    if (kind !== "coach") {
-      movements = movements.concat(build(
-        Array.isArray(currentDB.playerMovements) ? currentDB.playerMovements : [],
-        currentDB.players || [], "playerId", "player"
-      ));
-    }
-    if (kind !== "player") {
-      movements = movements.concat(build(
-        Array.isArray(currentDB.coachMovements) ? currentDB.coachMovements : [],
-        currentDB.coaches || [], "coachId", "coach"
-      ));
-    }
-    if (seasonId) movements = movements.filter((m: any) => String(m.seasonId) === seasonId);
-    // Newest first; ties keep ledger order (already newest-first in memory).
-    movements.sort((a: any, b: any) => String(b.movementDate || "").localeCompare(String(a.movementDate || "")));
+    const query = req.query as any;
+    const seasons = Array.isArray(currentDB.seasons) ? currentDB.seasons : [];
+    const seasonId = resolveSeasonFilter(seasons, query.seasonId);
+    const all = buildClubMovements(currentDB);
+    const { items, counts } = filterClubMovements(all, currentDB.teams || [], {
+      kind: String(query.kind || "all"),
+      seasonId,
+      league: String(query.league || "all"),
+      q: String(query.q || ""),
+    });
+    const paginated = paginateMovements(items, query.page, query.limit, 20, 100);
     res.json({
       success: true,
-      movements,
-      seasons: (currentDB.seasons || []).map((s: any) => ({
-        id: s.id, name: s.name, label: s.label || null, isActive: !!s.isActive, status: s.status || null,
-      })),
+      movements: paginated.items,
+      total: paginated.total,
+      page: paginated.page,
+      limit: paginated.limit,
+      totalPages: paginated.totalPages,
+      counts,
+      seasonId,
+      defaultSeasonId: getActiveSeasonId(seasons) || "all",
+      seasons: mapSeasonOptions(seasons),
+    });
+  });
+
+  // Team dashboard ("پیشخوان تیمی") — read-only projection of the movement
+  // ledger. There is no manual table and no write path: arrivals/departures,
+  // free-agent joins and releases all come from the same ledger rows.
+  app.get("/api/team-transfers", (req: Request, res: Response) => {
+    const currentDB = loadDB();
+    const seasons = Array.isArray(currentDB.seasons) ? currentDB.seasons : [];
+    const query = req.query as any;
+    const seasonId = resolveSeasonFilter(seasons, query.seasonId);
+    const currentHalf = resolveCurrentHalf(seasons, seasonId);
+    const half = parseHalfFilter(query.half) || currentHalf;
+    const teams = buildTeamTransferBoard(currentDB, seasonId, half);
+    res.json({
+      success: true,
+      teams,
+      seasonId,
+      half,
+      currentHalf,
+      halfSeasonCutoff: getSeasonHalfCutoff(seasons, seasonId),
+      defaultSeasonId: getActiveSeasonId(seasons) || "all",
+      seasons: mapSeasonOptions(seasons),
     });
   });
 

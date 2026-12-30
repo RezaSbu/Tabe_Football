@@ -13,7 +13,7 @@ import { recordHttpRequest, recordRoutePerf, startPerfSampling, cleanupOldVisits
 import { loadDB, setDb } from "./state";
 import { dbLock } from "./utils/concurrency";
 import { logMessage } from "./utils/logger";
-import { fetchAndPopulateMemoryDB, saveDB, migrateConstraints, migrateSummaryColumn, migrateHeroSlidesColumns, migrateAdsSchema, migrateNewsGalleryColumns, migrateNewsArchiveIndexes, migrateDropShirtNumberColumn, migratePlayerProfileColumns, migrateDropArchiveTable, migrateSeasonsFull, migrateClubMovements, migrateSeasonStatsTables, migrateCoachMatchColumns, migrateMatchGroupColumn, migrateMatchMvpColumn, migrateCoachUniqueTeam, migrateLifecycleSchema, migrateReadMoreContent2, migrateMonitoringTables, migrateRatingDefaults, migrateMissingIndexes, migratePlayerMarketBase, migratePlayerMarketCurrencyToman } from "./services/database";
+import { fetchAndPopulateMemoryDB, saveDB, migrateConstraints, migrateSummaryColumn, migrateHeroSlidesColumns, migrateAdsSchema, migrateNewsGalleryColumns, migrateNewsArchiveIndexes, migrateDropShirtNumberColumn, migratePlayerProfileColumns, migrateDropArchiveTable, migrateSeasonsFull, migrateSeasonHalfCutoff, migrateClubMovements, migrateSeasonStatsTables, migrateCoachMatchColumns, migrateMatchGroupColumn, migrateMatchMvpColumn, migrateCoachUniqueTeam, migrateLifecycleSchema, migrateReadMoreContent2, migrateMonitoringTables, migrateRatingDefaults, migrateMissingIndexes, migratePlayerMarketBase, migratePlayerMarketCurrencyToman } from "./services/database";
 import { recalculateAndSyncDatabase } from "./services/stats";
 import { renderSeoPage } from "./services/seoMeta";
 import { getUploadsDir } from "./db";
@@ -134,6 +134,7 @@ async function startServer() {
   await migratePlayerProfileColumns();
   await migrateDropArchiveTable();
   await migrateSeasonsFull();
+  await migrateSeasonHalfCutoff();
   await migrateClubMovements();
   await migrateSeasonStatsTables();
   await migrateCoachMatchColumns();

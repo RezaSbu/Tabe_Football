@@ -30,7 +30,6 @@ const baseDb = () => ({
   selectedCombinations: [
     { id: "sc-1", players: { GK: { name: "p1", teamName: "شهرداری بندرعباس" } } },
   ],
-  teamTransfersList: [{ id: "tt1", teamName: "شهرداری بندرعباس", teamLogo: "old.png", incomings: [] }],
   news: [{ id: "n1", title: "شهرداری بندرعباس قهرمان شد", content: "شهرداری بندرعباس" }],
   transfers: [{ id: "tr1", fromTeam: "شهرداری بندرعباس", toTeam: "تیم دیگر" }],
 });
@@ -64,7 +63,6 @@ describe("propagateTeamRename", () => {
     expect(db.standings["league-2-group-a"][1].team).toBe("تیم دیگر");
 
     expect(db.selectedCombinations[0].players.GK.teamName).toBe("شهروند بندرعباس");
-    expect(db.teamTransfersList[0]).toMatchObject({ teamName: "شهروند بندرعباس", teamLogo: "new.png" });
   });
 
   it("never rewrites published editorial text", () => {
@@ -89,7 +87,7 @@ describe("propagateTeamRename", () => {
     expect(new Set(tables)).toEqual(new Set([
       "teams", "matches", "players", "coaches", "playerSeasonStats",
       "coachSeasonStats", "teamSeasonStats", "standings",
-      "selectedCombinations", "teamTransfersList",
+      "selectedCombinations",
     ]));
   });
 

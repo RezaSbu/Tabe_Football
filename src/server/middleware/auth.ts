@@ -47,7 +47,6 @@ export const ALL_PERMISSIONS = [
   "portal",
   "portal.news",
   "portal.transfers",
-  "portal.teamTransfers",
   "portal.legionnaires",
   "portal.gallery",
   "portal.submissions",

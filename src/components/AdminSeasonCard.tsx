@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Calendar, Plus, Check } from "lucide-react";
-import { formatStatNumber } from "../utils";
+import { Calendar, Plus, Check, Clock } from "lucide-react";
+import { formatJalaliDate, formatStatNumber } from "../utils";
 
 interface SeasonRow {
   id: string;
@@ -8,6 +8,7 @@ interface SeasonRow {
   label?: string | null;
   startDate?: string | null;
   endDate?: string | null;
+  halfSeasonCutoff?: string | null;
   isActive?: boolean;
   status?: string;
 }
@@ -31,6 +32,7 @@ export default function AdminSeasonCard({ currentSeason = "1405", onSeasonChange
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [cutoffDrafts, setCutoffDrafts] = useState<Record<string, string>>({});
 
   const fetchSeasons = useCallback(async () => {
     setLoadingList(true);
@@ -39,6 +41,11 @@ export default function AdminSeasonCard({ currentSeason = "1405", onSeasonChange
       const data = await res.json();
       if (res.ok && Array.isArray(data.seasons)) {
         setSeasons(data.seasons);
+        const drafts: Record<string, string> = {};
+        for (const s of data.seasons as SeasonRow[]) {
+          drafts[s.id] = s.halfSeasonCutoff || "";
+        }
+        setCutoffDrafts(drafts);
       }
     } catch {
       // list is best-effort; the card still works without it
@@ -99,6 +106,35 @@ export default function AdminSeasonCard({ currentSeason = "1405", onSeasonChange
     }
   };
 
+  const handleSaveCutoff = async (s: SeasonRow) => {
+    setBusy(`cutoff-${s.id}`);
+    setError(null);
+    setSuccess(null);
+    try {
+      const value = (cutoffDrafts[s.id] || "").trim();
+      const response = await fetch(`/api/seasons/${encodeURIComponent(s.id)}/half-cutoff`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ halfSeasonCutoff: value || null }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.message || "خطا در ثبت مرز نیم‌فصل");
+      }
+      setSuccess(
+        value
+          ? `مرز نیم‌فصل اول فصل «${s.name}» روی ${formatStatNumber(value)} ثبت شد.`
+          : `مرز نیم‌فصل فصل «${s.name}» پاک شد (همه جابه‌جایی‌ها در نیم‌فصل اول نمایش داده می‌شوند).`
+      );
+      await fetchSeasons();
+      if (onSeasonChanged) onSeasonChanged();
+    } catch (err: any) {
+      setError(err.message || "خطایی در ثبت مرز نیم‌فصل رخ داد.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleMakeCurrent = async (s: SeasonRow) => {
     if (!window.confirm(`فصل جاری به «${s.name}» تغییر کند؟ هیچ داده‌ای جابه‌جا یا حذف نمی‌شود.`)) return;
     setBusy(s.id);
@@ -143,6 +179,7 @@ export default function AdminSeasonCard({ currentSeason = "1405", onSeasonChange
           </h3>
           <p className="text-[11px] text-slate-400 mt-1">
             ساخت فصل جدید و جابه‌جایی فصل جاری. تاریخچه هیچ فصلی دست نمی‌خورد؛ فصل تازه تا بازی اول خالی می‌ماند.
+            تاریخ پایان نیم‌فصل اول هر فصل، مبنای نمایش «پیشخوان تیمی» در نیم‌فصل اول و دوم است.
           </p>
         </div>
         <div className="flex items-center gap-2 bg-emerald-950/20 border border-emerald-500/10 px-3.5 py-1.5 rounded-xl shrink-0">
@@ -158,24 +195,53 @@ export default function AdminSeasonCard({ currentSeason = "1405", onSeasonChange
         {!loadingList && seasons.map((s) => {
           const isCurrent = s.isActive || s.status === "current";
           return (
-            <div key={s.id} className="flex items-center justify-between gap-3 bg-slate-950/60 border border-white/5 rounded-xl px-3.5 py-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {statusBadge(s)}
-                <span className="text-xs font-black text-white font-mono">{formatStatNumber(s.name)}</span>
-                {s.label && s.label !== s.name && (
-                  <span className="text-[11px] text-slate-500 truncate">{s.label}</span>
+            <div key={s.id} className="bg-slate-950/60 border border-white/5 rounded-xl px-3.5 py-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {statusBadge(s)}
+                  <span className="text-xs font-black text-white font-mono">{formatStatNumber(s.name)}</span>
+                  {s.label && s.label !== s.name && (
+                    <span className="text-[11px] text-slate-500 truncate">{s.label}</span>
+                  )}
+                </div>
+                {!isCurrent && (
+                  <button
+                    onClick={() => handleMakeCurrent(s)}
+                    disabled={busy !== null}
+                    className="shrink-0 text-[11px] font-extrabold text-emerald-400 hover:text-emerald-300 border border-emerald-500/20 hover:border-emerald-500/40 bg-emerald-500/5 px-3 py-1.5 rounded-lg transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {busy === s.id ? "در حال فعال‌سازی..." : "فعال‌سازی"}
+                  </button>
                 )}
               </div>
-              {!isCurrent && (
-                <button
-                  onClick={() => handleMakeCurrent(s)}
+              <div className="flex flex-wrap items-center gap-2 border-t border-white/5 pt-2">
+                <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1.5">
+                  <Clock className="h-3.5 w-3.5 text-emerald-400" />
+                  پایان نیم‌فصل اول:
+                </span>
+                <input
+                  type="date"
+                  value={cutoffDrafts[s.id] ?? ""}
+                  onChange={(e) => setCutoffDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))}
+                  aria-label={`تاریخ پایان نیم‌فصل اول فصل ${s.name}`}
                   disabled={busy !== null}
-                  className="shrink-0 text-[11px] font-extrabold text-emerald-400 hover:text-emerald-300 border border-emerald-500/20 hover:border-emerald-500/40 bg-emerald-500/5 px-3 py-1.5 rounded-lg transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                  className="bg-slate-950 border border-white/5 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-300 focus:outline-none focus:border-emerald-500 transition"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveCutoff(s)}
+                  disabled={busy !== null || (cutoffDrafts[s.id] || "") === (s.halfSeasonCutoff || "")}
+                  className="text-[10px] font-extrabold text-emerald-400 hover:text-emerald-300 border border-emerald-500/20 hover:border-emerald-500/40 bg-emerald-500/5 px-2.5 py-1.5 rounded-lg transition disabled:opacity-40 cursor-pointer"
                 >
-                  <Check className="h-3.5 w-3.5" />
-                  {busy === s.id ? "در حال فعال‌سازی..." : "فعال‌سازی"}
+                  {busy === `cutoff-${s.id}` ? "در حال ذخیره..." : "ذخیره مرز نیم‌فصل"}
                 </button>
-              )}
+                {s.halfSeasonCutoff && (
+                  <span className="text-[10px] font-bold text-emerald-400/80">
+                    {formatJalaliDate(s.halfSeasonCutoff)}
+                  </span>
+                )}
+              </div>
             </div>
           );
         })}

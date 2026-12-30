@@ -154,6 +154,7 @@ CREATE TABLE public.seasons (
   label varchar(50),
   start_date date,
   end_date date,
+  half_season_cutoff varchar(20),
   is_active boolean DEFAULT false,
   is_archived boolean DEFAULT false,
   created_at timestamptz DEFAULT now(),
@@ -476,19 +477,6 @@ CREATE TABLE public.bracket_slots (
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now(),
   CONSTRAINT bracket_slots_pkey PRIMARY KEY (id)
-);
-
-CREATE TABLE public.team_transfers_list (
-  id varchar(50) NOT NULL,
-  team_name text NOT NULL,
-  team_logo text DEFAULT '',
-  league text DEFAULT 'pro-league',
-  incomings jsonb DEFAULT '[]'::jsonb,
-  outgoings jsonb DEFAULT '[]'::jsonb,
-  probables jsonb DEFAULT '[]'::jsonb,
-  created_at timestamptz DEFAULT now(),
-  updated_at timestamptz DEFAULT now(),
-  CONSTRAINT team_transfers_list_pkey PRIMARY KEY (id)
 );
 
 CREATE TABLE public.media_files (

@@ -4,11 +4,11 @@ import { Shuffle, ArrowLeft, Calendar, Search, ArrowDownLeft, ArrowUpRight, Shie
 import TeamLogo from "./TeamLogo";
 import ClubMovementsList from "./ClubMovementsList";
 import EmptyState from "./ui/EmptyState";
-import { formatStatNumber } from "../utils";
+import { formatJalaliDate, formatStatNumber, getSafeImageUrl } from "../utils";
+import type { TeamBoardEntry } from "../shared/movementBoard";
 
 interface TransfersListProps {
   transfers: TransferItem[];
-  teamTransfersList?: any[];
   teams?: any[];
   onSelectNews?: (news: NewsItem) => void;
   onSelectTransfer?: (transferId: string) => void;
@@ -16,10 +16,84 @@ interface TransfersListProps {
   initialTransferTag?: string;
 }
 
-export default function TransfersList({ transfers, teamTransfersList = [], teams = [], onSelectNews, onSelectTransfer, initialSearchQuery = "", initialTransferTag = "" }: TransfersListProps) {
+const TEAM_PILL_LIMIT = 12;
+
+function TeamMovementPills({ items, tone }: { items: TeamBoardEntry[]; tone: "in" | "out" }) {
+  const [expanded, setExpanded] = useState(false);
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) {
+    return (
+      <p className="text-[10px] text-slate-500 font-medium italic">
+        {tone === "in" ? "بدون ورودی جدید" : "بدون جدایی رسمی"}
+      </p>
+    );
+  }
+  const visible = expanded ? list : list.slice(0, TEAM_PILL_LIMIT);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-2.5 text-xs">
+        {visible.map((p) => (
+          <span
+            key={p.id}
+            title={p.movementDate ? formatJalaliDate(p.movementDate) : undefined}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border shadow-sm transition hover:scale-[1.02] ${
+              tone === "in"
+                ? "bg-emerald-950/20 border-emerald-500/30 text-emerald-300"
+                : "bg-rose-950/20 border-rose-500/30 text-rose-300"
+            }`}
+          >
+            {p.playerImage ? (
+              <img
+                loading="lazy"
+                decoding="async"
+                src={getSafeImageUrl(p.playerImage)}
+                alt={p.playerName}
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-full object-cover border border-white/10"
+              />
+            ) : (
+              <span className={`w-2 h-2 rounded-full inline-block ${tone === "in" ? "bg-emerald-400" : "bg-rose-500"}`} />
+            )}
+            <span className="text-white font-extrabold text-sm">{p.playerName || "نامشخص"}</span>
+            {tone === "in" && p.fromTeam && (
+              <span className="text-[10px] opacity-65 font-medium">({p.fromTeam})</span>
+            )}
+            {tone === "out" && p.toTeam && (
+              <span className="text-[10px] opacity-65 font-medium">({p.toTeam})</span>
+            )}
+          </span>
+        ))}
+      </div>
+      {list.length > TEAM_PILL_LIMIT && (
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          className="min-h-[36px] px-1 text-[10px] font-bold text-slate-400 hover:text-emerald-400 transition cursor-pointer"
+        >
+          {expanded ? "نمایش کمتر" : `مشاهده همه (${formatStatNumber(list.length)})`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export default function TransfersList({ transfers, teams = [], onSelectNews, onSelectTransfer, initialSearchQuery = "", initialTransferTag = "" }: TransfersListProps) {
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [viewMode, setViewMode] = useState<"team" | "movements">("team");
   const [leagueFilter, setLeagueFilter] = useState<"all" | "pro-league" | "league-1" | "league-2">("all");
+  const [boardTeams, setBoardTeams] = useState<any[]>([]);
+  const [boardSeasons, setBoardSeasons] = useState<any[]>([]);
+  const [boardDefaultSeasonId, setBoardDefaultSeasonId] = useState<string>("all");
+  const [boardResolvedSeasonId, setBoardResolvedSeasonId] = useState<string>("");
+  // Empty string means "use the server default (active season)".
+  const [boardSeasonFilter, setBoardSeasonFilter] = useState<string>("");
+  // Empty string means "use the server default (current half of the season)".
+  const [boardHalfFilter, setBoardHalfFilter] = useState<string>("");
+  const [boardResolvedHalf, setBoardResolvedHalf] = useState<string>("first");
+  const [boardHalfCutoff, setBoardHalfCutoff] = useState<string | null>(null);
+  const [boardLoading, setBoardLoading] = useState(false);
+  const [boardError, setBoardError] = useState<string | null>(null);
+  const [boardReloadTick, setBoardReloadTick] = useState(0);
 
   React.useEffect(() => {
     setSearchQuery(initialSearchQuery);
@@ -28,6 +102,46 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
   React.useEffect(() => {
     if (initialTransferTag) setSearchQuery(initialTransferTag);
   }, [initialTransferTag]);
+
+  // Team dashboard is a read-only projection of the movement ledger. Refetch
+  // whenever the tab is opened or the season changes so new ledger entries
+  // show up without any manual admin editing.
+  React.useEffect(() => {
+    if (viewMode !== "team") return;
+    let cancelled = false;
+    const controller = new AbortController();
+    setBoardLoading(true);
+    const params = new URLSearchParams();
+    if (boardSeasonFilter) params.set("seasonId", boardSeasonFilter);
+    if (boardHalfFilter) params.set("half", boardHalfFilter);
+    const qs = params.toString();
+    fetch(`/api/team-transfers${qs ? `?${qs}` : ""}`, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error("team transfers fetch failed");
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setBoardTeams(Array.isArray(data.teams) ? data.teams : []);
+        setBoardSeasons(Array.isArray(data.seasons) ? data.seasons : []);
+        setBoardDefaultSeasonId(String(data.defaultSeasonId || "all"));
+        setBoardResolvedSeasonId(String(data.seasonId || ""));
+        setBoardResolvedHalf(data.half === "second" ? "second" : "first");
+        setBoardHalfCutoff(data.halfSeasonCutoff ? String(data.halfSeasonCutoff) : null);
+        setBoardError(null);
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === "AbortError") return;
+        setBoardError("دریافت پیشخوان تیمی ناموفق بود.");
+      })
+      .finally(() => {
+        if (!cancelled) setBoardLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [viewMode, boardSeasonFilter, boardHalfFilter, boardReloadTick]);
 
   // Phase-4: memoize heavy per-render computations
   const teamLogosMap = React.useMemo(() => {
@@ -80,18 +194,30 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
     });
   }, [uniqueTeamNames, allTeamsMap, searchQuery]);
 
+  const boardSeasonOptions = React.useMemo(() => {
+    const seen = new Set<string>();
+    return boardSeasons.filter((s: any) => {
+      if (!s?.id || seen.has(String(s.id))) return false;
+      seen.add(String(s.id));
+      return true;
+    });
+  }, [boardSeasons]);
+
+  const boardSeasonValue = boardSeasonFilter || boardResolvedSeasonId || boardDefaultSeasonId || "all";
+  const boardHalfValue = boardHalfFilter || boardResolvedHalf || "first";
+
   const filteredTeamTransfers = React.useMemo(() => {
-    return teamTransfersList.filter((item) => {
+    const q = searchQuery.trim().toLowerCase();
+    return boardTeams.filter((item: any) => {
       if (!item) return false;
       if (leagueFilter !== "all" && (item.league || "pro-league") !== leagueFilter) return false;
-      if (!searchQuery) return true;
-      const q = searchQuery.toLowerCase();
-      const nameMatches = item.teamName ? item.teamName.toLowerCase().includes(q) : false;
-      const incMatches = item.incomings ? item.incomings.some((p: any) => p.playerName && p.playerName.toLowerCase().includes(q)) : false;
-      const outMatches = item.outgoings ? item.outgoings.some((p: any) => p.playerName && p.playerName.toLowerCase().includes(q)) : false;
+      if (!q) return true;
+      const nameMatches = item.teamName ? String(item.teamName).toLowerCase().includes(q) : false;
+      const incMatches = Array.isArray(item.incomings) && item.incomings.some((p: any) => String(p.playerName || "").toLowerCase().includes(q));
+      const outMatches = Array.isArray(item.outgoings) && item.outgoings.some((p: any) => String(p.playerName || "").toLowerCase().includes(q));
       return nameMatches || incMatches || outMatches;
     });
-  }, [teamTransfersList, leagueFilter, searchQuery]);
+  }, [boardTeams, leagueFilter, searchQuery]);
 
   const getLeagueLabel = (league: string) => {
     if (league === "league-1") return "لیگ یک";
@@ -277,8 +403,8 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
           {/* Header Panel with Update Date and Color Legends */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-[#0a0a0c] border border-white/5 rounded-xl p-4 text-xs font-bold text-slate-300">
             <div className="flex items-center gap-2 text-emerald-400">
-              <Calendar className="h-4 w-4" />
-              <span>پیشخوان زنده نقل و انتقالات لیگ برتر ایران و آزادگان</span>
+              <Calendar className="h-4 w-4 shrink-0" />
+              <span>پیشخوان نقل و انتقالات — برگرفته از جابه‌جایی‌های ثبت‌شده باشگاه‌ها</span>
             </div>
 
             {/* Status Legend */}
@@ -294,12 +420,14 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
             </div>
           </div>
 
-          {/* League Filter Tabs */}
-          <div className="flex flex-wrap gap-2 text-xs">
+          {/* League + Season Filters */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             {(["all", "pro-league", "league-1", "league-2"] as const).map((lg) => (
               <button
                 key={lg}
+                type="button"
                 onClick={() => setLeagueFilter(lg)}
+                aria-pressed={leagueFilter === lg}
                 className={`px-3.5 py-1.5 rounded-xl font-bold transition cursor-pointer border ${
                   leagueFilter === lg
                     ? "bg-emerald-500 text-black border-emerald-500 shadow-lg shadow-emerald-500/10"
@@ -309,7 +437,42 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
                 {lg === "all" ? "همه لیگ‌ها" : getLeagueLabel(lg)}
               </button>
             ))}
+
+            <select
+              value={boardSeasonValue}
+              onChange={(e) => {
+                setBoardSeasonFilter(e.target.value);
+                setBoardHalfFilter("");
+              }}
+              className="mr-auto bg-[#0a0a0c] text-slate-300 border border-white/5 rounded-xl px-3 py-1.5 text-xs font-bold focus:outline-none focus:border-emerald-500/40"
+              aria-label="فیلتر فصل"
+            >
+              <option value="all">همه فصل‌ها</option>
+              {boardSeasonOptions.map((season: any) => (
+                <option key={season.id} value={String(season.id)}>
+                  فصل {formatStatNumber(String(season.name || season.id).replace(/^season-/, ""))}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={boardHalfValue}
+              onChange={(e) => setBoardHalfFilter(e.target.value)}
+              className="bg-[#0a0a0c] text-slate-300 border border-white/5 rounded-xl px-3 py-1.5 text-xs font-bold focus:outline-none focus:border-emerald-500/40"
+              aria-label="فیلتر نیم‌فصل"
+            >
+              <option value="first">نیم‌فصل اول</option>
+              <option value="second">نیم‌فصل دوم</option>
+            </select>
           </div>
+
+          {(boardHalfCutoff || (boardHalfValue === "second" && boardResolvedSeasonId !== "all")) && (
+            <p className="text-[10px] font-bold text-slate-500">
+              {boardHalfCutoff
+                ? `مرز نیم‌فصل اول: ${formatJalaliDate(boardHalfCutoff)}`
+                : "مرز نیم‌فصل اول برای این فصل ثبت نشده است؛ نیم‌فصل دوم خالی است."}
+            </p>
+          )}
 
           {/* Table Headers (Visible on desktop screen sizes) */}
           <div className="hidden md:grid grid-cols-12 gap-4 px-4 py-2 bg-black/40 border-b border-white/5 text-[11px] font-black text-slate-400 text-right">
@@ -324,7 +487,21 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
             </div>
           </div>
 
-          {filteredTeamTransfers.length > 0 ? (
+          {boardLoading ? (
+            <div className="space-y-2" aria-busy="true">
+              {Array.from({ length: 4 }).map((_, index) => (
+                <div key={index} className="h-[120px] rounded-2xl bg-white/[0.03] border border-white/5 animate-pulse" />
+              ))}
+            </div>
+          ) : boardError ? (
+            <EmptyState
+              icon="search"
+              title="خطا در دریافت اطلاعات"
+              hint={boardError}
+              actionLabel="تلاش دوباره"
+              onAction={() => setBoardReloadTick((tick) => tick + 1)}
+            />
+          ) : filteredTeamTransfers.length > 0 ? (
             <div className="space-y-2">
               {filteredTeamTransfers.map((item: any) => (
                 <div 
@@ -349,62 +526,14 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
 
                   {/* Column 2: Incomings (Green) */}
                   <div className="md:col-span-5 space-y-2 md:pl-3">
-                    <div className="md:hidden text-[10px] font-bold text-emerald-400 mb-1">⬇️ ورودی‌های قطعی (سبز):</div>
-                    {(!item.incomings || item.incomings.length === 0) ? (
-                      <p className="text-[10px] text-slate-650 font-medium italic">بدون ورودی جدید</p>
-                    ) : (
-                      <div className="flex flex-wrap gap-2.5 text-xs">
-                        {item.incomings.map((p: any) => (
-                          <span
-                            key={p.id}
-                            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border shadow-sm transition hover:scale-[1.02] bg-emerald-950/20 border-emerald-500/30 text-emerald-300"
-                          >
-                            {p.playerImage ? (
-                              <img loading="lazy" decoding="async" 
-                                src={p.playerImage}
-                                alt={p.playerName}
-                                referrerPolicy="no-referrer"
-                                className="w-7 h-7 rounded-full object-cover border border-white/10"
-                              />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>
-                            )}
-                            <span className="text-white font-extrabold text-sm">{p.playerName}</span>
-                            {p.fromTeam && <span className="text-[10px] opacity-65 font-medium">({p.fromTeam})</span>}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <div className="md:hidden text-[10px] font-bold text-emerald-400 mb-1">ورودی‌های قطعی (سبز):</div>
+                    <TeamMovementPills items={item.incomings || []} tone="in" />
                   </div>
 
                   {/* Column 3: Outgoings (Red) */}
                   <div className="md:col-span-5 space-y-2 md:pl-3">
-                    <div className="md:hidden text-[10px] font-bold text-rose-450 mb-1">⬆️ خروجی‌های قطعی (قرمز):</div>
-                    {(!item.outgoings || item.outgoings.length === 0) ? (
-                      <p className="text-[10px] text-slate-650 font-medium italic">بدون جدایی رسمی</p>
-                    ) : (
-                      <div className="flex flex-wrap gap-2.5 text-xs">
-                        {item.outgoings.map((p: any) => (
-                          <span
-                            key={p.id}
-                            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border shadow-sm transition hover:scale-[1.02] bg-rose-950/20 border-rose-500/30 text-rose-300"
-                          >
-                            {p.playerImage ? (
-                              <img loading="lazy" decoding="async" 
-                                src={p.playerImage}
-                                alt={p.playerName}
-                                referrerPolicy="no-referrer"
-                                className="w-7 h-7 rounded-full object-cover border border-white/10"
-                              />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-rose-550 inline-block"></span>
-                            )}
-                            <span className="text-white font-extrabold text-sm">{p.playerName}</span>
-                            {p.toTeam && <span className="text-[10px] opacity-65 font-medium">({p.toTeam})</span>}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <div className="md:hidden text-[10px] font-bold text-rose-400 mb-1">خروجی‌های قطعی (قرمز):</div>
+                    <TeamMovementPills items={item.outgoings || []} tone="out" />
                   </div>
 
                 </div>
@@ -413,17 +542,31 @@ export default function TransfersList({ transfers, teamTransfersList = [], teams
           ) : (
             <EmptyState
               icon="search"
-              title="تیمی با این فیلتر پیدا نشد"
-              hint="عبارت جستجو یا فیلتر لیگ را تغییر دهید."
+              title={boardTeams.length === 0 ? "در این نیم‌فصل جابه‌جایی ثبت نشده است" : "تیمی با این فیلتر پیدا نشد"}
+              hint={
+                boardTeams.length === 0
+                  ? "با ثبت انتقال بازیکنان در دفتر جابه‌جایی‌ها، این پیشخوان به‌صورت خودکار پر می‌شود."
+                  : "عبارت جستجو، فیلتر لیگ، فصل یا نیم‌فصل را تغییر دهید."
+              }
               actionLabel="حذف فیلترها"
-              onAction={() => { setSearchQuery(""); setLeagueFilter("all"); }}
+              onAction={() => {
+                setSearchQuery("");
+                setLeagueFilter("all");
+                setBoardSeasonFilter("");
+                setBoardHalfFilter("");
+              }}
             />
           )}
         </div>
       )}
 
       {/* REAL, AUDITED CLUB MOVEMENTS — never mixed with Transfer News */}
-      {viewMode === "movements" && <ClubMovementsList searchQuery={searchQuery} />}
+      {viewMode === "movements" && (
+        <ClubMovementsList
+          searchQuery={searchQuery}
+          onClearSearch={() => setSearchQuery("")}
+        />
+      )}
     </div>
   );
 }

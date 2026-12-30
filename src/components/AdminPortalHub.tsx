@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+﻿import React, { useState, useMemo, useEffect } from "react";
 import { 
   FileText, 
   RefreshCw, 
@@ -16,7 +16,6 @@ import {
   Link2,
   Lock,
 } from "lucide-react";
-import TeamLogo from "./TeamLogo";
 import AdsManager from "./AdsManager";
 import RichTextEditor from "./ui/RichTextEditor";
 import { toPlainText } from "../shared/richText";
@@ -32,7 +31,6 @@ const NEWS_PAGE_SIZE = 20;
 interface AdminPortalHubProps {
   news: NewsItem[];
   transfers: TransferItem[];
-  teamTransfersList?: any[];
   images: ImageItem[];
   submissions: ContactSubmission[];
   legionnaires?: LegionnaireItem[];
@@ -46,7 +44,6 @@ interface AdminPortalHubProps {
 export default function AdminPortalHub({
   news = [],
   transfers = [],
-  teamTransfersList = [],
   images = [],
   submissions = [],
   legionnaires = [],
@@ -56,19 +53,18 @@ export default function AdminPortalHub({
   onPatchNews,
   permissions = []
 }: AdminPortalHubProps) {
-  const [subTab, setSubTab] = useState<"news" | "transfers" | "teamTransfers" | "legionnaires" | "gallery" | "submissions" | "ads">("news");
+  const [subTab, setSubTab] = useState<"news" | "transfers" | "legionnaires" | "gallery" | "submissions" | "ads">("news");
 
   const SUBTAB_PERMISSION: Record<string, string> = {
     news: "portal.news",
     transfers: "portal.transfers",
-    teamTransfers: "portal.teamTransfers",
     legionnaires: "portal.legionnaires",
     gallery: "portal.gallery",
     ads: "portal.ads",
     submissions: "portal.submissions"
   };
   const canSeeSubTab = (key: string) => permissions.includes(SUBTAB_PERMISSION[key] ?? "");
-  const firstAllowedSubTab = (["news", "transfers", "teamTransfers", "legionnaires", "gallery", "ads", "submissions"] as const).find(canSeeSubTab) ?? "news";
+  const firstAllowedSubTab = (["news", "transfers", "legionnaires", "gallery", "ads", "submissions"] as const).find(canSeeSubTab) ?? "news";
   const subTabForRender = canSeeSubTab(subTab) ? subTab : firstAllowedSubTab;
 
   const [lockedWarning, setLockedWarning] = useState("");
@@ -347,127 +343,6 @@ export default function AdminPortalHub({
       alert("لیست تبلیغات با موفقیت همگام شد.");
     } catch {
       alert("خطا در ارتباط با سرور.");
-    }
-  };
-
-  // TEAM TRANSFERS FORM STATE
-  const [teamTrName, setTeamTrName] = useState("");
-  const [teamTrLogo, setTeamTrLogo] = useState("");
-  const [teamTrLeague, setTeamTrLeague] = useState<"pro-league" | "league-1" | "league-2">("pro-league");
-  const [teamTrLeagueFilter, setTeamTrLeagueFilter] = useState<"all" | "pro-league" | "league-1" | "league-2">("all");
-  const [teamTrIncomings, setTeamTrIncomings] = useState<any[]>([]);
-  const [teamTrOutgoings, setTeamTrOutgoings] = useState<any[]>([]);
-
-  const addIncomingPlayer = () => {
-    setTeamTrIncomings([
-      ...teamTrIncomings,
-      {
-        id: `pl-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-        playerName: "",
-        playerImage: "",
-        fromTeam: "",
-        toTeam: teamTrName,
-        status: "قطعی"
-      }
-    ]);
-  };
-
-  const removeIncomingPlayer = (id: string) => {
-    setTeamTrIncomings(teamTrIncomings.filter(p => p.id !== id));
-  };
-
-  const updateIncomingPlayer = (id: string, field: string, val: any) => {
-    setTeamTrIncomings(teamTrIncomings.map(p => p.id === id ? { ...p, [field]: val } : p));
-  };
-
-  const addOutgoingPlayer = () => {
-    setTeamTrOutgoings([
-      ...teamTrOutgoings,
-      {
-        id: `pl-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-        playerName: "",
-        playerImage: "",
-        fromTeam: teamTrName,
-        toTeam: "",
-        status: "قطعی"
-      }
-    ]);
-  };
-
-  const removeOutgoingPlayer = (id: string) => {
-    setTeamTrOutgoings(teamTrOutgoings.filter(p => p.id !== id));
-  };
-
-  const updateOutgoingPlayer = (id: string, field: string, val: any) => {
-    setTeamTrOutgoings(teamTrOutgoings.map(p => p.id === id ? { ...p, [field]: val } : p));
-  };
-
-  const handleEditTeamTransfer = (item: any) => {
-    setEditingId(item.id);
-    setTeamTrName(item.teamName || "");
-    setTeamTrLogo(item.teamLogo || "⚽");
-    setTeamTrLeague(item.league || "pro-league");
-    setTeamTrIncomings(item.incomings || []);
-    setTeamTrOutgoings(item.outgoings || []);
-    setShowForm("teamTransfer");
-  };
-
-  const handleDeleteTeamTransfer = async (id: string) => {
-    if (!window.confirm("آیا مایل به حذف این سطر نقل و انتقال تیم هستید؟")) return;
-    try {
-      const res = await fetch(`/api/team-transfers/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        onRefreshData();
-      } else {
-        alert("خطا در حذف سطر.");
-      }
-    } catch {
-      alert("خطای ارتباط با سرور.");
-    }
-  };
-
-  const handleSaveTeamTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!teamTrName.trim()) {
-      alert("لطفاً نام تیم را وارد کنید.");
-      return;
-    }
-    const payload = {
-      teamName: teamTrName,
-      teamLogo: teamTrLogo || "⚽",
-      league: teamTrLeague,
-      incomings: teamTrIncomings.map(p => ({
-        ...p,
-        toTeam: teamTrName
-      })),
-      outgoings: teamTrOutgoings.map(p => ({
-        ...p,
-        fromTeam: teamTrName
-      }))
-    };
-
-    try {
-      const url = editingId ? `/api/team-transfers/${editingId}` : "/api/team-transfers";
-      const method = editingId ? "PUT" : "POST";
-      const res = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        setShowForm(null);
-        setEditingId(null);
-        setTeamTrName("");
-        setTeamTrLogo("");
-        setTeamTrLeague("pro-league");
-        setTeamTrIncomings([]);
-        setTeamTrOutgoings([]);
-        onRefreshData();
-      } else {
-        alert("خطا در ذخیره سطر.");
-      }
-    } catch {
-      alert("خطای نامعتبر ارتباطی.");
     }
   };
 
@@ -750,11 +625,6 @@ export default function AdminPortalHub({
     return "لیگ برتر";
   };
 
-  const filteredTeamTransfersForAdmin = teamTransfersList.filter((item: any) => {
-    if (teamTrLeagueFilter === "all") return true;
-    return (item.league || "pro-league") === teamTrLeagueFilter;
-  });
-
   return (
     <div className="space-y-6" dir="rtl">
       {/* Locked sub-tab access warning block */}
@@ -780,13 +650,6 @@ export default function AdminPortalHub({
         >
           🔄 نقل و انتقالات (بازیکن‌محور)
           {!canSeeSubTab("transfers") && <Lock className="h-3 w-3 text-amber-500" />}
-        </button>
-        <button
-          onClick={() => handleSubTabClick("teamTransfers")}
-          className={`flex items-center gap-1.5 px-4 py-2 font-bold rounded-lg transition cursor-pointer ${subTab === "teamTransfers" ? "bg-red-655 text-white" : "bg-white/5 text-slate-400 hover:text-white"}`}
-        >
-          📊 نقل و انتقالات (تیم‌محور)
-          {!canSeeSubTab("teamTransfers") && <Lock className="h-3 w-3 text-amber-500" />}
         </button>
         <button
           onClick={() => handleSubTabClick("legionnaires")}
@@ -1136,297 +999,6 @@ export default function AdminPortalHub({
               </div>
             ))}
           </div>
-        </div>
-      )}
-
-      {/* SUB-TAB: TEAM-CENTRIC TRANSFERS */}
-      {subTabForRender === "teamTransfers" && (
-        <div className="bg-[#0b0b0f] border border-white/5 p-5 rounded-2xl space-y-4">
-          <div className="flex justify-between items-center border-b border-white/5 pb-2">
-            <h3 className="font-extrabold text-sm text-white">ترانسفر مارکت و نقل و انتقالات (تیم‌محور)</h3>
-            <button
-              onClick={() => {
-                setEditingId(null);
-                setTeamTrName("");
-                setTeamTrLogo("⚽");
-                setTeamTrLeague("pro-league");
-                setTeamTrIncomings([]);
-                setTeamTrOutgoings([]);
-                setShowForm("teamTransfer");
-              }}
-              className="bg-red-655 hover:bg-red-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl cursor-pointer"
-            >
-              + اضافه کردن سطر تیم‌ آزاد / لیگ
-            </button>
-          </div>
-
-          {showForm === "teamTransfer" && (
-            <form onSubmit={handleSaveTeamTransfer} className="bg-slate-900/40 border border-white/5 p-4 rounded-xl space-y-4">
-              <div className="grid gap-3 md:grid-cols-2">
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-1">نام تیم (مانند سپاهان، پرسپولیس، استقلال)</label>
-                  <input
-                    type="text"
-                    value={teamTrName}
-                    onChange={e => setTeamTrName(e.target.value)}
-                    required
-                    className="w-full text-xs rounded bg-black border border-white/5 p-2 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-1">نشان یا ایموجی تیم (مثلا 🛡️ یا 🔵 یا 🔴)</label>
-                  <input
-                    type="text"
-                    value={teamTrLogo}
-                    onChange={e => setTeamTrLogo(e.target.value)}
-                    placeholder="⚽"
-                    className="w-full text-xs rounded bg-black border border-white/5 p-2 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-1">لیگ مربوطه (برای فیلتر در سایت)</label>
-                  <select
-                    value={teamTrLeague}
-                    onChange={e => setTeamTrLeague(e.target.value as any)}
-                    className="w-full text-xs rounded bg-black border border-white/5 p-2 text-white"
-                  >
-                    <option value="pro-league">لیگ برتر خلیج فارس</option>
-                    <option value="league-1">لیگ دسته یک آزادگان</option>
-                    <option value="league-2">لیگ دسته دو</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* INCOMINGS SECTION */}
-              <div className="border-t border-white/5 pt-3">
-                <div className="flex justify-between items-center mb-2">
-                  <h4 className="text-xs font-bold text-emerald-400">⬇️ ورودی‌ها (بازیکنان جدید تیم {teamTrName || ""})</h4>
-                  <button
-                    type="button"
-                    onClick={addIncomingPlayer}
-                    className="px-2 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-[10px] font-bold rounded-lg cursor-pointer"
-                  >
-                    + افزودن بازیکن ورودی
-                  </button>
-                </div>
-
-                {teamTrIncomings.length === 0 ? (
-                  <p className="text-[10px] text-gray-500">لیست بازیکنان ورودی خالی است.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {teamTrIncomings.map((p) => (
-                      <div key={p.id} className="grid gap-2 md:grid-cols-4 p-2 bg-black/40 rounded border border-white/5 relative items-center">
-                        <div>
-                          <label className="block text-[8px] text-slate-500 mb-0.5">نام بازیکن</label>
-                          <input
-                            type="text"
-                            value={p.playerName}
-                            onChange={e => updateIncomingPlayer(p.id, "playerName", e.target.value)}
-                            required
-                            placeholder="مثلا احسان حسینی"
-                            className="w-full text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[8px] text-slate-500 mb-0.5">تیم قبلی</label>
-                          <input
-                            type="text"
-                            value={p.fromTeam}
-                            onChange={e => updateIncomingPlayer(p.id, "fromTeam", e.target.value)}
-                            required
-                            placeholder="مثلا نساجی مازندران"
-                            className="w-full text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[8px] text-slate-500 mb-0.5">وضعیت انتقال</label>
-                          <select
-                            value={p.status}
-                            onChange={e => updateIncomingPlayer(p.id, "status", e.target.value)}
-                            className="w-full text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                          >
-                            <option value="قطعی">قطعی (سفید/سبز)</option>
-                            <option value="احتمالی">احتمالی (خاکستری/سفید)</option>
-                            <option value="قرضی">قرضی (زرد)</option>
-                          </select>
-                        </div>
-                        <div className="flex items-center justify-between pt-3">
-                          <div className="w-full mr-2">
-                            <label className="block text-[8px] text-slate-500 mb-0.5">آدرس تصویر بازیکن (اختیاری)</label>
-                            <input
-                              type="text"
-                              value={p.playerImage || ""}
-                              onChange={e => updateIncomingPlayer(p.id, "playerImage", e.target.value)}
-                              placeholder="URL عکس..."
-                              className="w-[85%] text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => removeIncomingPlayer(p.id)}
-                            className="p-1 rounded bg-red-500/10 hover:bg-red-500/20 text-red-500 hover:text-white cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* OUTGOINGS SECTION */}
-              <div className="border-t border-white/5 pt-3">
-                <div className="flex justify-between items-center mb-2">
-                  <h4 className="text-xs font-bold text-red-400">⬆️ خروجی‌ها (بازیکنانی که از {teamTrName || ""} جدا شده‌اند)</h4>
-                  <button
-                    type="button"
-                    onClick={addOutgoingPlayer}
-                    className="px-2 py-1 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-[10px] font-bold rounded-lg cursor-pointer"
-                  >
-                    + افزودن بازیکن خروجی
-                  </button>
-                </div>
-
-                {teamTrOutgoings.length === 0 ? (
-                  <p className="text-[10px] text-gray-500">لیست بازیکنان خروجی خالی است.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {teamTrOutgoings.map((p) => (
-                      <div key={p.id} className="grid gap-2 md:grid-cols-4 p-2 bg-black/40 rounded border border-white/5 relative items-center">
-                        <div>
-                          <label className="block text-[8px] text-slate-500 mb-0.5">نام بازیکن</label>
-                          <input
-                            type="text"
-                            value={p.playerName}
-                            onChange={e => updateOutgoingPlayer(p.id, "playerName", e.target.value)}
-                            required
-                            placeholder="مثلا سید ابوالفضل جلالی"
-                            className="w-full text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[8px] text-slate-500 mb-0.5">تیم بعدی</label>
-                          <input
-                            type="text"
-                            value={p.toTeam}
-                            onChange={e => updateOutgoingPlayer(p.id, "toTeam", e.target.value)}
-                            required
-                            placeholder="مثلا تراکتور تبریز"
-                            className="w-full text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[8px] text-slate-500 mb-0.5">وضعیت انتقال</label>
-                          <select
-                            value={p.status}
-                            onChange={e => updateOutgoingPlayer(p.id, "status", e.target.value)}
-                            className="w-full text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                          >
-                            <option value="قطعی">قطعی (قرمز)</option>
-                            <option value="احتمالی">احتمالی</option>
-                            <option value="قرضی">قرضی</option>
-                          </select>
-                        </div>
-                        <div className="flex items-center justify-between pt-3">
-                          <div className="w-full mr-2">
-                            <label className="block text-[8px] text-slate-500 mb-0.5">آدرس تصویر بازیکن (اختیاری)</label>
-                            <input
-                              type="text"
-                              value={p.playerImage || ""}
-                              onChange={e => updateOutgoingPlayer(p.id, "playerImage", e.target.value)}
-                              placeholder="URL عکس..."
-                              className="w-[85%] text-[10px] rounded bg-black border border-white/10 p-1 text-white"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => removeOutgoingPlayer(p.id)}
-                            className="p-1 rounded bg-red-500/10 hover:bg-red-500/20 text-red-500 hover:text-white cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-white/5">
-                <button type="button" onClick={() => setShowForm(null)} className="px-3 py-1.5 text-xs bg-white/5 text-slate-400 rounded">انصراف</button>
-                <button type="submit" className="px-4 py-1.5 text-xs bg-emerald-500 text-black font-bold rounded cursor-pointer">ذخیره جابجایی تیم‌ها</button>
-              </div>
-            </form>
-          )}
-
-          {/* LIST OF TEAMS TRANSFERS */}
-          <div className="flex flex-wrap gap-2 border-b border-white/5 pb-3 text-xs">
-            <span className="text-[10px] font-bold text-slate-500 self-center">فیلتر لیگ:</span>
-            {(["all", "pro-league", "league-1", "league-2"] as const).map((lg) => (
-              <button
-                key={lg}
-                onClick={() => setTeamTrLeagueFilter(lg)}
-                className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer ${
-                  teamTrLeagueFilter === lg ? "bg-red-655 text-white" : "bg-white/5 text-slate-400 hover:text-white"
-                }`}
-              >
-                {lg === "all" ? "همه لیگ‌ها" : getLeagueLabel(lg)}
-              </button>
-            ))}
-          </div>
-
-          {filteredTeamTransfersForAdmin.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-white/5 rounded-2xl bg-black/10">
-              هیچ سطر انتقال تیم‌محوری در این لیگ ثبت نشده است. ابتدا یک مورد اضافه کنید.
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2 max-h-[500px] overflow-y-auto">
-              {filteredTeamTransfersForAdmin.map((item: any) => (
-                <div key={item.id} className="p-4 bg-white/[0.01] border border-white/5 rounded-2xl hover:bg-white/[0.03] transition flex justify-between items-start text-xs">
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <TeamLogo logo={item.teamLogo} fallback="⚽" size="sm" />
-                      <span className="text-white font-extrabold text-sm">{item.teamName}</span>
-                      <span className="text-[9px] bg-emerald-950/40 border border-emerald-800/30 text-emerald-400 px-1.5 py-0.5 rounded font-bold">
-                        {getLeagueLabel(item.league || "pro-league")}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="text-[10px] text-emerald-400 font-bold">
-                        ورودی‌ها ({item.incomings?.length || 0}):{" "}
-                        <span className="text-gray-400 font-normal">
-                          {item.incomings?.map((p: any) => `${p.playerName} (از ${p.fromTeam})`).join("، ") || "خالی"}
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-red-500 font-bold">
-                        خروجی‌ها ({item.outgoings?.length || 0}):{" "}
-                        <span className="text-gray-400 font-normal">
-                          {item.outgoings?.map((p: any) => `${p.playerName} (به ${p.toTeam})`).join("، ") || "خالی"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => handleEditTeamTransfer(item)}
-                      className="p-1.5 rounded-lg bg-neutral-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
-                    >
-                      <Edit className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => handleDeleteTeamTransfer(item.id)}
-                      className="p-1.5 rounded-lg bg-neutral-900 border border-white/10 text-red-500 hover:bg-red-500/10 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       )}
 

@@ -53,6 +53,5 @@ export const INITIAL_DATABASE = {
   historicalData: {},
   Feature_Games: [],
   selectedCombinations: [],
-  teamTransfersList: [],
   media_files: []
 };
