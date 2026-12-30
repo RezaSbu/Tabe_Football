@@ -78,9 +78,6 @@ function matrixDb() {
     transfers: [
       { id: "news-t1", player_name: "بازیکن انتقالی", from_team: "تیم الف", to_team: "تیم ب", date: "1405-05-01" }
     ],
-    teamTransfersList: [
-      { id: "ttl-t2", team_name: "تیم ب", incomings: [{ name: "بازیکن انتقالی" }], outgoings: [], probables: [] }
-    ],
     playerMovements: [],
     coachMovements: [],
     standings: {},
@@ -161,7 +158,9 @@ describe("season history acceptance matrix", () => {
     expect(pa.reduce((a: number, r: any) => a + r.matches, 0)).toBe(3);
     // News rows themselves are untouched by the pipeline.
     expect(db.transfers).toHaveLength(1);
-    expect(db.teamTransfersList).toHaveLength(1);
+    // The manual team-transfer table is retired; the dashboard derives from
+    // the ledger instead (see movementBoard tests).
+    expect(db.teamTransfersList).toBeUndefined();
   });
 
   it("E: double recalc is byte-identical", () => {

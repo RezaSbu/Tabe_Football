@@ -8,7 +8,6 @@ import {
   ImageItem,
   ContactSubmission,
   StatsData,
-  TeamTransferItem,
   AdItem,
   TeamItem,
   PlayerItem,
@@ -27,7 +26,6 @@ export function useAppData() {
   const [matches, setMatches] = useState<MatchItem[]>([]);
   const [standings, setStandings] = useState<Record<string, StandingRow[]>>({});
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
-  const [teamTransfersList, setTeamTransfersList] = useState<TeamTransferItem[]>([]);
   const [legionnaires, setLegionnaires] = useState<LegionnaireItem[]>([]);
   const [images, setImages] = useState<ImageItem[]>([]);
   const [stats, setStats] = useState<Record<string, StatsData>>({});
@@ -137,7 +135,6 @@ export function useAppData() {
     setStats(statsResult.processedStats);
 
     setTransfers(data.transfers || []);
-    setTeamTransfersList(data.teamTransfersList || []);
     setLegionnaires(data.legionnaires || []);
     setImages(data.images || []);
     setPredictions(data.predictions || {});
@@ -191,7 +188,6 @@ export function useAppData() {
 
     if (Array.isArray(data.news)) setNews(data.news);
     if (Array.isArray(data.transfers)) setTransfers(data.transfers);
-    if (Array.isArray(data.teamTransfersList)) setTeamTransfersList(data.teamTransfersList);
     if (Array.isArray(data.legionnaires)) setLegionnaires(data.legionnaires);
     if (Array.isArray(data.images)) setImages(data.images);
     if (data.predictions && typeof data.predictions === "object") setPredictions(data.predictions);
@@ -745,7 +741,7 @@ export function useAppData() {
 
   return {
     activeTab, setActiveTab,
-    news, matches, standings, transfers, teamTransfersList,
+    news, matches, standings, transfers,
     legionnaires, images, stats, submissions, lastScraped,
     teams, players, coaches, coachMovements, coachAppointments, bracket, selectedCombinations, heroSlides, setHeroSlides,
     selectedTeamId, setSelectedTeamId,

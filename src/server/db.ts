@@ -281,7 +281,6 @@ class QueryBuilder {
       selected_combinations: ["id"],
       bracket: ["id"],
       bracket_slots: ["id"],
-      team_transfers_list: ["id"],
       media_files: ["id"],
       player_club_movements: ["id"],
       coach_club_movements: ["id"],

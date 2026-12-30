@@ -43,7 +43,6 @@ interface AdminPanelProps {
   matches: MatchItem[];
   standings: Record<string, StandingRow[]>;
   transfers: TransferItem[];
-  teamTransfersList?: any[];
   images: ImageItem[];
   submissions: ContactSubmission[];
   heroSlides?: HeroSlideItem[];
@@ -74,7 +73,6 @@ export default function AdminPanel({
   matches = [],
   standings = {},
   transfers = [],
-  teamTransfersList = [],
   images = [],
   submissions = [],
   heroSlides = [],
@@ -550,7 +548,6 @@ export default function AdminPanel({
           <AdminPortalHub
             news={news}
             transfers={transfers}
-            teamTransfersList={teamTransfersList}
             images={images}
             submissions={submissions}
             legionnaires={legionnaires}

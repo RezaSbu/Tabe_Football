@@ -476,45 +476,8 @@ export function registerMiscRoutes(app: Express) {
     res.json({ success: true });
   });
 
-  app.post("/api/team-transfers", requirePermission("portal.teamTransfers"), async (req, res) => {
-    const currentDB = loadDB();
-    if (!currentDB.teamTransfersList) currentDB.teamTransfersList = [];
-    const item = {
-      incomings: [],
-      outgoings: [],
-      probables: [],
-      league: "pro-league",
-      ...req.body,
-      id: `team-tr-${Date.now()}`
-    };
-    currentDB.teamTransfersList.unshift(item);
-    markTablesDirty("teamTransfersList");
-    await saveDB();
-    res.json({ success: true });
-  });
-
-  app.put("/api/team-transfers/:id", requirePermission("portal.teamTransfers"), async (req, res) => {
-    const currentDB = loadDB();
-    if (!currentDB.teamTransfersList) currentDB.teamTransfersList = [];
-    const index = currentDB.teamTransfersList.findIndex((t: any) => t.id === req.params.id);
-    if (index !== -1) {
-      currentDB.teamTransfersList[index] = { ...currentDB.teamTransfersList[index], ...req.body };
-      markTablesDirty("teamTransfersList");
-      await saveDB();
-      res.json({ success: true });
-    } else {
-      res.status(404).send();
-    }
-  });
-
-  app.delete("/api/team-transfers/:id", requirePermission("portal.teamTransfers"), async (req, res) => {
-    const currentDB = loadDB();
-    if (!currentDB.teamTransfersList) currentDB.teamTransfersList = [];
-    currentDB.teamTransfersList = currentDB.teamTransfersList.filter((t: any) => t.id !== req.params.id);
-    markTablesDirty("teamTransfersList");
-    await saveDB();
-    res.json({ success: true });
-  });
+  // Manual team-transfer write routes were retired: the team dashboard is now
+  // derived from the movement ledger (GET /api/team-transfers in movements.ts).
 
   app.post("/api/images", requirePermission("portal.gallery"), async (req, res) => {
     const currentDB = loadDB();

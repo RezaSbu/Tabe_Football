@@ -5,6 +5,17 @@ import { saveDB } from "../services/database";
 import { requirePermission, requireOwner } from "../middleware/auth";
 import { pool } from "../db";
 
+// Validates an optional YYYY-MM-DD half-season cutoff. Empty/null clears it.
+function parseCutoffInput(raw: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (raw == null) return { ok: true, value: null };
+  const value = String(raw).trim();
+  if (!value) return { ok: true, value: null };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return { ok: false };
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return { ok: false };
+  return { ok: true, value };
+}
+
 // Current-season management only. The multi-season archive system was
 // removed; there is exactly one active season (1405). This endpoint only
 // sets which season tag is current — it never snapshots, zeroes, or
@@ -98,6 +109,10 @@ export function registerSeasonRoutes(app: Express) {
     const label = req.body?.label != null ? String(req.body.label).trim() || null : null;
     const startDate = req.body?.startDate != null && String(req.body.startDate).trim() ? String(req.body.startDate).trim() : null;
     const endDate = req.body?.endDate != null && String(req.body.endDate).trim() ? String(req.body.endDate).trim() : null;
+    const cutoffParsed = parseCutoffInput(req.body?.halfSeasonCutoff);
+    if (!cutoffParsed.ok) {
+      return res.status(400).json({ success: false, message: "تاریخ پایان نیم‌فصل اول باید به شکل YYYY-MM-DD باشد." });
+    }
     if (!/^\d{4}$/.test(name)) {
       return res.status(400).json({ success: false, message: "تگ فصل باید سال چهاررقمی باشد (مثل 1406)." });
     }
@@ -110,11 +125,11 @@ export function registerSeasonRoutes(app: Express) {
       }
       const nowIso = new Date().toISOString();
       await pool.query(
-        `INSERT INTO seasons (id, name, label, start_date, end_date, is_active, is_archived, status, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,false,false,'upcoming',$6,$6)`,
-        [id, name, label || `${name}-${Number(name) + 1}`, startDate, endDate, nowIso]
+        `INSERT INTO seasons (id, name, label, start_date, end_date, half_season_cutoff, is_active, is_archived, status, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,false,false,'upcoming',$7,$7)`,
+        [id, name, label || `${name}-${Number(name) + 1}`, startDate, endDate, cutoffParsed.value, nowIso]
       );
-      const season = { id, name, label: label || `${name}-${Number(name) + 1}`, startDate, endDate, isActive: false, isArchived: false, status: "upcoming", createdAt: nowIso, updatedAt: nowIso };
+      const season = { id, name, label: label || `${name}-${Number(name) + 1}`, startDate, endDate, halfSeasonCutoff: cutoffParsed.value, isActive: false, isArchived: false, status: "upcoming", createdAt: nowIso, updatedAt: nowIso };
       if (!Array.isArray(currentDB.seasons)) currentDB.seasons = [];
       currentDB.seasons.push(season);
       logMessage("info", "api", `فصل جدید ثبت شد: ${name}`);
@@ -125,6 +140,39 @@ export function registerSeasonRoutes(app: Express) {
       }
       logMessage("error", "api", "خطا در ثبت فصل جدید:", err.message || err);
       return res.status(500).json({ success: false, message: "خطا در ثبت فصل." });
+    }
+  });
+
+  // Sets/clears the first-half end date (YYYY-MM-DD) used by the team
+  // dashboard to split player movements into first/second half of the season.
+  app.put("/api/seasons/:id/half-cutoff", requireOwner(), async (req: Request, res: Response) => {
+    const id = String(req.params.id || "").trim();
+    if (!id) {
+      return res.status(400).json({ success: false, message: "شناسه فصل الزامی است." });
+    }
+    const parsed = parseCutoffInput(req.body?.halfSeasonCutoff);
+    if (!parsed.ok) {
+      return res.status(400).json({ success: false, message: "تاریخ پایان نیم‌فصل اول باید به شکل YYYY-MM-DD باشد." });
+    }
+    const currentDB = loadDB();
+    const target = (currentDB.seasons || []).find((s: any) => String(s.id) === id);
+    if (!target) {
+      return res.status(404).json({ success: false, message: "فصل یافت نشد." });
+    }
+    try {
+      const upd = await pool.query(
+        `UPDATE seasons SET half_season_cutoff = $1, updated_at = now() WHERE id = $2 RETURNING id`,
+        [parsed.value, id]
+      );
+      if (upd.rows.length === 0) {
+        return res.status(404).json({ success: false, message: "فصل یافت نشد." });
+      }
+      target.halfSeasonCutoff = parsed.value;
+      logMessage("info", "api", `مرز نیم‌فصل اول فصل «${target.name}» ${parsed.value ? `به ${parsed.value} تنظیم شد` : "پاک شد"}.`);
+      return res.json({ success: true, season: target });
+    } catch (err: any) {
+      logMessage("error", "api", "خطا در ثبت مرز نیم‌فصل:", err.message || err);
+      return res.status(500).json({ success: false, message: "خطا در ثبت مرز نیم‌فصل." });
     }
   });
 

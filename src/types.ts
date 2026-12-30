@@ -335,15 +335,6 @@ export interface SelectedCombination {
   };
 }
 
-export interface TeamTransferPlayer {
-  id: string;
-  playerName: string;
-  playerImage?: string;
-  fromTeam: string;
-  toTeam: string;
-  status: 'قطعی' | 'احتمالی' | 'قرضی';
-}
-
 export interface CoachItem {
   id: string;
   name: string;
@@ -389,18 +380,6 @@ export interface CoachItem {
     goalsAgainst: number;
     winRate: number;
   }[];
-}
-
-export type TeamTransferLeague = "pro-league" | "league-1" | "league-2";
-
-export interface TeamTransferItem {
-  id: string;
-  teamName: string;
-  teamLogo?: string;
-  league?: TeamTransferLeague;
-  incomings: TeamTransferPlayer[];
-  outgoings: TeamTransferPlayer[];
-  probables: TeamTransferPlayer[];
 }
 
 export type AdType = "banner" | "slot" | "popup" | "floating" | "bottom_bar" | "slide_in";

@@ -8,7 +8,6 @@ import {
   ImageItem,
   ContactSubmission,
   StatsData,
-  TeamTransferItem,
   AdItem
 } from "./types";
 import Navbar from "./components/Navbar";
@@ -232,7 +231,7 @@ function TabContent({ d, triggerMockGoalNotification }: { d: ReturnType<typeof u
           <>
             <SEO title="نقل و انتقالات فوتبال ایران" description="آخرین اخبار نقل و انتقالات فوتبال ایران، لیگ برتر و لیگ یک" url="/transfers" />
             <div className="animate-in fade-in">
-              <TransfersList transfers={d.transfers} teams={d.teams} teamTransfersList={d.teamTransfersList}
+              <TransfersList transfers={d.transfers} teams={d.teams}
                 onSelectNews={(art: NewsItem) => navigate(`/news/${art.id}`)} onSelectTransfer={(id: string) => navigate(`/transfer/${id}`)} initialSearchQuery={d.transfersSearch} />
             </div>
           </>
@@ -267,7 +266,7 @@ function TabContent({ d, triggerMockGoalNotification }: { d: ReturnType<typeof u
           <div className="animate-in fade-in">
             <SEO title="پنل مدیریت" description="پنل مدیریت پورتال تب فوتبال" url="/admin" />
             <AdminPanel news={d.news} matches={d.matches} standings={d.standings}
-              transfers={d.transfers} teamTransfersList={d.teamTransfersList} images={d.images}
+              transfers={d.transfers} images={d.images}
               submissions={d.submissions} heroSlides={d.heroSlides} legionnaires={d.legionnaires} stats={d.stats}
               teams={d.teams} players={d.players} bracket={d.bracket}
               selectedCombinations={d.selectedCombinations} ads={d.ads}
@@ -338,7 +337,7 @@ export default function App() {
         <SEO title="پنل مدیریت" description="پنل مدیریت پورتال تب فوتبال" url="/admin" />
         <div className="mx-auto max-w-7xl">
           <AdminPanel news={d.news} matches={d.matches} standings={d.standings} transfers={d.transfers}
-            teamTransfersList={d.teamTransfersList} images={d.images} submissions={d.submissions}
+            images={d.images} submissions={d.submissions}
             heroSlides={d.heroSlides} legionnaires={d.legionnaires} stats={d.stats} teams={d.teams} players={d.players} coaches={d.coaches}
             bracket={d.bracket} selectedCombinations={d.selectedCombinations} ads={d.ads}
             currentSeason={d.currentSeason}

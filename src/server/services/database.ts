@@ -14,7 +14,7 @@ let constraintsMigrated = false;
 // actually changed, so one-match writes don't rewrite the whole database.
 export type DirtyTable =
   | "news" | "teams" | "players" | "coaches" | "matches" | "transfers"
-  | "legionnaires" | "images" | "standings" | "stats" | "teamTransfersList"
+  | "legionnaires" | "images" | "standings" | "stats"
   | "ads" | "bracket" | "heroSlides" | "selectedCombinations" | "systemInfo"
   | "submissions" | "mediaFiles" | "playerMovements" | "coachMovements"
   | "playerSeasonStats" | "coachSeasonStats" | "teamSeasonStats"
@@ -72,7 +72,6 @@ const RECALC_INPUT_TABLES: ReadonlySet<DirtyTable> = new Set<DirtyTable>([
   "playerSeasonStats",
   "coachSeasonStats",
   "teamSeasonStats",
-  "teamTransfersList",
   "playerMovements",
   "coachMovements",
   "coachAppointments",
@@ -193,7 +192,6 @@ export async function migrateConstraints(): Promise<void> {
     // played/won/drawn/lost/goals (see Malavan's −2 deduction).
     await pool.query(`ALTER TABLE teams ADD COLUMN IF NOT EXISTS points_adjustment integer DEFAULT 0`);
     await pool.query(`ALTER TABLE teams ADD COLUMN IF NOT EXISTS adjustment_reason text`);
-    await pool.query(`ALTER TABLE team_transfers_list ADD COLUMN IF NOT EXISTS league text DEFAULT 'pro-league'`);
     await pool.query(`ALTER TABLE bracket_slots DROP CONSTRAINT IF EXISTS fk_bracket_slots_match`);
     constraintsMigrated = true;
     logMessage("info", "database", "مهاجرت محدودیت‌های CHECK و ستون‌های view_count/photographer/photos جدول images با موفقیت اعمال شد.");
@@ -453,6 +451,23 @@ export async function migrateSeasonsFull(): Promise<void> {
     logMessage("info", "database", "مهاجرت یکبار اجرا: جدول seasons و ستون‌های season/season_id در matches اعمال شد.");
   } catch (err: any) {
     logMessage("warn", "database", "خطا در مهاجرت seasons_full_v2:", err.message || err);
+  }
+}
+
+export async function migrateSeasonHalfCutoff(): Promise<void> {
+  // Explicit first-half end date per season (YYYY-MM-DD). Independent of team
+  // counts or league formats: the owner sets it per season and the team
+  // dashboard derives first/second-half views from the movement ledger.
+  try {
+    const { pool } = await import("../db");
+    await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (id SERIAL PRIMARY KEY, name TEXT UNIQUE NOT NULL, applied_at TIMESTAMPTZ DEFAULT NOW())`);
+    const { rows } = await pool.query(`SELECT 1 FROM schema_migrations WHERE name = 'season_half_cutoff_v1'`);
+    if (rows.length > 0) return;
+    await pool.query(`ALTER TABLE public.seasons ADD COLUMN IF NOT EXISTS half_season_cutoff varchar(20)`);
+    await pool.query(`INSERT INTO schema_migrations (name) VALUES ('season_half_cutoff_v1')`);
+    logMessage("info", "database", "مهاجرت ستون half_season_cutoff به جدول seasons اعمال شد.");
+  } catch (err: any) {
+    logMessage("warn", "database", "خطا در مهاجرت season_half_cutoff_v1:", err.message || err);
   }
 }
 
@@ -1078,7 +1093,6 @@ export async function fetchAndPopulateMemoryDB(): Promise<void> {
       { data: dbSubmissions, error: errSubmissions },
       { data: dbHeroSlides, error: errHero },
       { data: dbSelectedCombinations, error: errSC },
-      dbTeamTransfersList,
       dbMediaFiles
     ] = await Promise.all([
       Promise.resolve(pgDb.from('ads').select('*')).catch(err => ({ data: null, error: err })),
@@ -1106,7 +1120,6 @@ export async function fetchAndPopulateMemoryDB(): Promise<void> {
       pgDb.from('submissions').select('*'),
       pgDb.from('hero_slides').select('*'),
       pgDb.from('selected_combinations').select('*'),
-      Promise.resolve(pgDb.from('team_transfers_list').select('*')).catch(err => ({ data: null, error: err })),
       Promise.resolve(pgDb.from('media_files').select('*')).catch(err => ({ data: null, error: err }))
     ]);
 
@@ -1136,7 +1149,6 @@ export async function fetchAndPopulateMemoryDB(): Promise<void> {
         logMessage("warn", "database", `جدول ${t} در این fetch خوانده نشد؛ ذخیره آن تا fetch بعدی رد می‌شود.`);
       }
     }
-    if (!dbTeamTransfersList || !(dbTeamTransfersList as any).data) fetchFailedTables.add("teamTransfersList");
     if (!dbMediaFiles || !(dbMediaFiles as any).data) fetchFailedTables.add("mediaFiles");
 
     const parsed: any = { ...seedData };
@@ -1160,6 +1172,7 @@ export async function fetchAndPopulateMemoryDB(): Promise<void> {
         label: s.label,
         startDate: s.start_date || null,
         endDate: s.end_date || null,
+        halfSeasonCutoff: s.half_season_cutoff ? String(s.half_season_cutoff).slice(0, 10) : null,
         isActive: s.is_active === true,
         isArchived: s.is_archived === true,
         status: s.status || (s.is_active ? 'current' : 'upcoming'),
@@ -1717,20 +1730,6 @@ export async function fetchAndPopulateMemoryDB(): Promise<void> {
           createdAt: sc.created_at
         };
       });
-    }
-
-    if (dbTeamTransfersList && dbTeamTransfersList.data && dbTeamTransfersList.data.length > 0) {
-      parsed.teamTransfersList = dbTeamTransfersList.data.map((t: any) => ({
-        id: t.id,
-        teamName: t.team_name,
-        teamLogo: t.team_logo,
-        league: t.league || "pro-league",
-        incomings: Array.isArray(t.incomings) ? t.incomings : [],
-        outgoings: Array.isArray(t.outgoings) ? t.outgoings : [],
-        probables: Array.isArray(t.probables) ? t.probables : []
-      }));
-    } else {
-      parsed.teamTransfersList = [];
     }
 
     if (dbMediaFiles && dbMediaFiles.data) {
@@ -2373,43 +2372,6 @@ function runSave(options?: SaveOptions): Promise<void> {
         created_at: r.createdAt || new Date().toISOString()
       }));
       promises.push(replaceDerivedTable("team_season_stats", rows, "خطا در ذخیره آمار فصلی تیم‌ها"));
-    }
-
-    if (need("teamTransfersList") && data.teamTransfersList && data.teamTransfersList.length > 0) {
-      const formattedTeamTransfers = data.teamTransfersList.map((t: any) => ({
-        id: t.id,
-        team_name: t.teamName,
-        team_logo: t.teamLogo,
-        league: t.league || "pro-league",
-        incomings: t.incomings || [],
-        outgoings: t.outgoings || [],
-        probables: t.probables || []
-      }));
-      promises.push(
-        pgDb.from('team_transfers_list')
-          .upsert(formattedTeamTransfers)
-          .then(res => {
-            if (res.error) {
-              logMessage("warn", "database", "جدول تیم_انتقالات در PostgreSQL یافت نشد یا خطا دارد مپ نهایی صورت پذیرفت اما کش محلی اولویت بالاتری دارد.");
-            }
-            return res;
-          })
-      );
-
-      const ttIds = data.teamTransfersList.map((x: any) => x.id);
-      promises.push(
-        pgDb.from('team_transfers_list')
-          .delete()
-          .not('id', 'in', `(${ttIds.join(',')})`)
-          .then(res => res)
-      );
-    } else if (need("teamTransfersList") && data.teamTransfersList) {
-      promises.push(
-        pgDb.from('team_transfers_list')
-          .delete()
-          .neq('id', '')
-          .then(res => res)
-      );
     }
 
     if (need("ads") && data.ads && data.ads.length > 0) {
